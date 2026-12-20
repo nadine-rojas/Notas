@@ -1,0 +1,6 @@
+{
+  "name": "Momo Bujo",
+  "description": "Bloc de notas y diario digital estético estilo Cute Pastel, Bullet Journal y Y2K, instalable como PWA y 100% offline.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

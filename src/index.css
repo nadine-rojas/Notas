@@ -1,0 +1,332 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Fredoka", "Quicksand", sans-serif;
+  --font-body: "Quicksand", sans-serif;
+  --font-hand: "Caveat", cursive;
+  --font-script: "Patrick Hand", cursive;
+  --font-arch: "Architects Daughter", cursive;
+  --font-pixel: "VT323", monospace;
+}
+
+:root {
+  --bujo-bg: #fcf6ee;
+  --bujo-bg-pattern: #efe1d2;
+  --bujo-surface: #fffdf9;
+  --bujo-surface-alt: #f8eee2;
+  --bujo-surface-strong: #ffffff;
+  --bujo-border: #ead9c7;
+  --bujo-ink: #4a3933;
+  --bujo-ink-muted: #826d64;
+  --bujo-accent: #e58fa3;
+  --bujo-accent-strong: #cf6b84;
+  --bujo-accent-soft: #fce8ed;
+  --bujo-peach: #f6bfa0;
+  --bujo-lavender: #c9bdf0;
+  --bujo-sky: #a9d5ee;
+  --bujo-butter: #f7e39c;
+  --bujo-mint: #b7e2ce;
+  --bujo-shadow: 0 8px 24px -10px rgba(99, 69, 55, 0.14);
+  --bujo-paper-line: rgba(130, 109, 100, 0.18);
+  --bujo-paper-dot: rgba(130, 109, 100, 0.32);
+  --bujo-paper-shadow-1: #fffdf9;
+  --bujo-paper-shadow-2: #fdf6ee;
+  --bujo-sticky-chrome: #e8e0f7;
+  --bujo-sticky-frame: #f2ecff;
+  --bujo-sticky-btn: #f8f4ff;
+  --bujo-sticky-border: #7f6ca8;
+  --bujo-sticky-ink: #2c2142;
+}
+
+[data-theme="lavender"] {
+  --bujo-bg: #f6f3fc;
+  --bujo-bg-pattern: #e3dcf5;
+  --bujo-surface: #fefdff;
+  --bujo-surface-alt: #eee9fa;
+  --bujo-border: #ddd3f2;
+  --bujo-ink: #3c3452;
+  --bujo-ink-muted: #70658f;
+  --bujo-accent: #9b82dc;
+  --bujo-accent-strong: #7b60c7;
+  --bujo-accent-soft: #efe9fc;
+}
+
+[data-theme="matcha"] {
+  --bujo-bg: #f4f7f1;
+  --bujo-bg-pattern: #dbe5d5;
+  --bujo-surface: #fcfef9;
+  --bujo-surface-alt: #eaf1e4;
+  --bujo-border: #d4e0cb;
+  --bujo-ink: #344332;
+  --bujo-ink-muted: #61755d;
+  --bujo-accent: #7cb07c;
+  --bujo-accent-strong: #588c58;
+  --bujo-accent-soft: #e6f2e4;
+}
+
+[data-theme="sakura"] {
+  --bujo-bg: #fdf4f6;
+  --bujo-bg-pattern: #f2dce2;
+  --bujo-surface: #fffbfc;
+  --bujo-surface-alt: #f9e9ee;
+  --bujo-border: #edd3da;
+  --bujo-ink: #4d343d;
+  --bujo-ink-muted: #886572;
+  --bujo-accent: #e88ca7;
+  --bujo-accent-strong: #cc6584;
+  --bujo-accent-soft: #fde8ef;
+}
+
+[data-theme="y2k-sky"] {
+  --bujo-bg: #f0f6fc;
+  --bujo-bg-pattern: #d3e5f6;
+  --bujo-surface: #fbfdff;
+  --bujo-surface-alt: #e4effa;
+  --bujo-border: #cbe0f2;
+  --bujo-ink: #2c3e52;
+  --bujo-ink-muted: #5a738d;
+  --bujo-accent: #6eaee6;
+  --bujo-accent-strong: #4589c7;
+  --bujo-accent-soft: #e2f0fc;
+}
+
+/* Cozy Charcoal / Soft Dark Plum Mode */
+.dark {
+  --bujo-bg: #1c1822;
+  --bujo-bg-pattern: #2d2638;
+  --bujo-surface: #262130;
+  --bujo-surface-alt: #322b3f;
+  --bujo-surface-strong: #2d2638;
+  --bujo-border: #423952;
+  --bujo-ink: #f3edf7;
+  --bujo-ink-muted: #b5a8c4;
+  --bujo-accent: #df90a8;
+  --bujo-accent-strong: #ecacc0;
+  --bujo-accent-soft: #432c3d;
+  --bujo-shadow: 0 12px 28px -10px rgba(8, 5, 14, 0.55);
+  --bujo-paper-line: rgba(215, 198, 228, 0.16);
+  --bujo-paper-dot: rgba(215, 198, 228, 0.28);
+  --bujo-paper-shadow-1: #262130;
+  --bujo-paper-shadow-2: #1f1a28;
+  --bujo-sticky-chrome: #342c44;
+  --bujo-sticky-frame: #272133;
+  --bujo-sticky-btn: #3f3552;
+  --bujo-sticky-border: #7f6ba8;
+  --bujo-sticky-ink: #f3ecff;
+}
+
+.dark[data-theme="lavender"] {
+  --bujo-accent: #b098ea;
+  --bujo-accent-strong: #c8b6f5;
+  --bujo-accent-soft: #372f52;
+}
+
+.dark[data-theme="matcha"] {
+  --bujo-accent: #8dc492;
+  --bujo-accent-strong: #a7d6ab;
+  --bujo-accent-soft: #26392d;
+}
+
+.dark[data-theme="sakura"] {
+  --bujo-accent: #ec99b3;
+  --bujo-accent-strong: #f6b6cb;
+  --bujo-accent-soft: #422b38;
+}
+
+.dark[data-theme="y2k-sky"] {
+  --bujo-accent: #83bce8;
+  --bujo-accent-strong: #a5d0f2;
+  --bujo-accent-soft: #26354a;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bujo-bg);
+  color: var(--bujo-ink);
+  font-family: "Quicksand", -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+  transition: background-color 200ms ease, color 200ms ease;
+}
+
+.bujo-desk-bg {
+  background-color: var(--bujo-bg);
+  background-image: radial-gradient(var(--bujo-bg-pattern) 1.25px, transparent 1.25px);
+  background-size: 22px 22px;
+}
+
+/* Paper styles inside editor */
+.paper-lined {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent,
+    transparent 31px,
+    var(--bujo-paper-line) 31px,
+    var(--bujo-paper-line) 32px
+  );
+  background-position: 0 18px;
+}
+
+.paper-grid {
+  background-image:
+    linear-gradient(to right, var(--bujo-paper-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--bujo-paper-line) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+.paper-dot {
+  background-image: radial-gradient(var(--bujo-paper-dot) 1.25px, transparent 1.25px);
+  background-size: 22px 22px;
+}
+
+.paper-blank {
+  background-image: none;
+}
+
+/* Realistic physical notebook shadow & spine */
+.notebook-card-shadow {
+  box-shadow:
+    0 12px 24px -10px rgba(74, 57, 51, 0.24),
+    3px 0 0 0 rgba(255, 250, 244, 0.92),
+    5px 2px 0 0 rgba(214, 195, 178, 0.8),
+    7px 3px 0 0 rgba(255, 250, 244, 0.92),
+    9px 5px 0 0 rgba(198, 177, 159, 0.7);
+}
+
+.dark .notebook-card-shadow {
+  box-shadow:
+    0 14px 28px -10px rgba(6, 4, 12, 0.62),
+    3px 0 0 0 #3f374d,
+    5px 2px 0 0 #262030,
+    7px 3px 0 0 #393146,
+    9px 5px 0 0 #1f1a29;
+}
+
+.notebook-paper-shadow {
+  box-shadow:
+    0 18px 40px -18px rgba(74, 57, 51, 0.22),
+    4px 4px 0 -1px var(--bujo-paper-shadow-1),
+    5px 5px 0 -1px var(--bujo-border),
+    9px 9px 0 -2px var(--bujo-paper-shadow-2),
+    10px 10px 0 -2px var(--bujo-border);
+}
+
+/* Y2K folded corner for Sticky Note */
+.y2k-sticky-body {
+  position: relative;
+  box-shadow: 4px 4px 0 rgba(90, 72, 110, 0.22);
+}
+
+.y2k-sticky-fold {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 24px;
+  height: 24px;
+  background: linear-gradient(135deg, rgba(0, 0, 0, 0.1) 0%, rgba(0, 0, 0, 0.18) 48%, rgba(255, 255, 255, 0.72) 50%, var(--bujo-bg) 100%);
+  border-top-left-radius: 6px;
+  pointer-events: none;
+  box-shadow: -2px -2px 3px rgba(74, 57, 51, 0.12);
+}
+
+.y2k-window-frame {
+  border: 2px solid var(--bujo-sticky-border);
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.35),
+    inset -1px -1px 0 rgba(191, 169, 235, 0.4),
+    6px 6px 0 rgba(40, 28, 66, 0.32);
+}
+
+.y2k-titlebar {
+  background: linear-gradient(90deg, #b89ef2 0%, #f4b6d8 52%, #a2d5f5 100%);
+}
+
+.dark .y2k-titlebar {
+  background: linear-gradient(90deg, #5d4a8a 0%, #8e5279 52%, #476e94 100%);
+}
+
+/* Cute mascot bob & shake feedback for pattern error */
+@keyframes mascot-float {
+  0%, 100% { transform: translateY(0px) rotate(-1deg); }
+  50% { transform: translateY(-4px) rotate(1.5deg); }
+}
+
+@keyframes mascot-blink {
+  0%, 92%, 100% { transform: scaleY(1); }
+  95% { transform: scaleY(0.15); }
+}
+
+@keyframes pattern-shake {
+  0%, 100% { transform: translateX(0); }
+  20%, 60% { transform: translateX(-8px); }
+  40%, 80% { transform: translateX(8px); }
+}
+
+.mascot-bob {
+  animation: mascot-float 3.2s ease-in-out infinite;
+}
+
+.mascot-eye {
+  transform-origin: center;
+  animation: mascot-blink 4.6s ease-in-out infinite;
+}
+
+.animate-shake {
+  animation: pattern-shake 0.34s ease-in-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mascot-bob,
+  .mascot-eye,
+  .animate-shake {
+    animation: none;
+  }
+}
+
+/* Custom pastel scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--bujo-border);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--bujo-ink-muted);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.color-wheel-ring {
+  background: conic-gradient(
+    #f9d6df, #fde4cf, #fcf4c2, #d4f0dc, #cde9fb, #e2d4f8, #f8d4ec, #f9d6df
+  );
+}

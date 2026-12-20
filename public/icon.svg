@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#fdf1e6"/>
+  <rect x="116" y="88" width="290" height="336" rx="34" fill="#f7c6d0" stroke="#7d535c" stroke-width="14"/>
+  <rect x="116" y="88" width="46" height="336" rx="18" fill="#e9a5b6" stroke="#7d535c" stroke-width="14"/>
+  <rect x="358" y="218" width="76" height="76" rx="22" fill="#fde6a8" stroke="#7d535c" stroke-width="14"/>
+  <circle cx="384" cy="256" r="11" fill="#7d535c"/>
+  <rect x="192" y="160" width="150" height="128" rx="18" fill="#fffaf4" stroke="#7d535c" stroke-width="10" stroke-dasharray="12 10"/>
+  <circle cx="242" cy="212" r="9" fill="#7d535c"/>
+  <circle cx="292" cy="212" r="9" fill="#7d535c"/>
+  <path d="M251 236 Q267 254 283 236" fill="none" stroke="#7d535c" stroke-width="8" stroke-linecap="round"/>
+  <circle cx="222" cy="228" r="11" fill="#f6a7b8" opacity="0.7"/>
+  <circle cx="312" cy="228" r="11" fill="#f6a7b8" opacity="0.7"/>
+  <path d="M267 322 l7 16 17 2 -13 11 4 17 -15 -9 -15 9 4 -17 -13 -11 17 -2z" fill="#fde6a8" stroke="#7d535c" stroke-width="7" stroke-linejoin="round"/>
+</svg>
