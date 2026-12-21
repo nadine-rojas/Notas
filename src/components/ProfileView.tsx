@@ -18,6 +18,7 @@ interface ProfileViewProps {
   state: AppState;
   resolvedAvatarUrl: string;
   onUpdateName: (name: string) => void;
+  onUpdatePetName: (name: string) => void;
   onUploadAvatar: (dataUrl: string) => void;
   onResetAvatar: () => void;
   onToggleDarkMode: () => void;
@@ -32,6 +33,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   state,
   resolvedAvatarUrl,
   onUpdateName,
+  onUpdatePetName,
   onUploadAvatar,
   onResetAvatar,
   onToggleDarkMode,
@@ -42,11 +44,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onResetApp,
 }) => {
   const [nameInput, setNameInput] = useState(state.settings.userName);
+  const [petNameInput, setPetNameInput] = useState(state.settings.petName || 'Yuzu');
   const [savedNotice, setSavedNotice] = useState(false);
 
   const handleSaveName = (e: React.FormEvent) => {
     e.preventDefault();
     onUpdateName(nameInput.trim());
+    const cleanPet = petNameInput.trim() || 'Yuzu';
+    onUpdatePetName(cleanPet);
+    setPetNameInput(cleanPet);
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 2000);
   };
@@ -125,26 +131,44 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </div>
           </div>
 
-          <form onSubmit={handleSaveName} className="flex-1 flex flex-col sm:flex-row sm:items-end gap-3">
-            <div className="flex-1">
-              <label htmlFor="profile-name" className="block text-xs font-semibold text-[var(--bujo-ink-muted)] mb-1.5">
-                Tu nombre (opcional)
-              </label>
-              <input
-                id="profile-name"
-                type="text"
-                value={nameInput}
-                onChange={(e) => setNameInput(e.target.value)}
-                placeholder="¿Cómo quieres que te saludemos?"
-                className="w-full rounded-2xl bg-[var(--bujo-surface-alt)] border border-[var(--bujo-border)] px-4 py-2.5 text-sm text-[var(--bujo-ink)] placeholder:text-[var(--bujo-ink-muted)]/65 focus:outline-none focus:ring-2 focus:ring-[var(--bujo-accent)]"
-              />
+          <form onSubmit={handleSaveName} className="flex-1 space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="profile-name" className="block text-xs font-semibold text-[var(--bujo-ink-muted)] mb-1.5">
+                  Tu nombre (opcional)
+                </label>
+                <input
+                  id="profile-name"
+                  type="text"
+                  value={nameInput}
+                  onChange={(e) => setNameInput(e.target.value)}
+                  placeholder="¿Cómo quieres que te saludemos?"
+                  className="w-full rounded-2xl bg-[var(--bujo-surface-alt)] border border-[var(--bujo-border)] px-4 py-2.5 text-sm text-[var(--bujo-ink)] placeholder:text-[var(--bujo-ink-muted)]/65 focus:outline-none focus:ring-2 focus:ring-[var(--bujo-accent)]"
+                />
+              </div>
+              <div>
+                <label htmlFor="profile-pet-name" className="block text-xs font-semibold text-[var(--bujo-ink-muted)] mb-1.5">
+                  Nombre de tu mascota
+                </label>
+                <input
+                  id="profile-pet-name"
+                  type="text"
+                  maxLength={18}
+                  value={petNameInput}
+                  onChange={(e) => setPetNameInput(e.target.value)}
+                  placeholder="Ej. Yuzu, Mochi, Pomelo..."
+                  className="w-full rounded-2xl bg-[var(--bujo-surface-alt)] border border-[var(--bujo-border)] px-4 py-2.5 text-sm text-[var(--bujo-ink)] placeholder:text-[var(--bujo-ink-muted)]/65 focus:outline-none focus:ring-2 focus:ring-[var(--bujo-accent)]"
+                />
+              </div>
             </div>
-            <button
-              type="submit"
-              className="rounded-2xl px-5 py-2.5 text-sm font-semibold bg-[var(--bujo-accent)] text-[#2a1b22] dark:text-[#1c1822] hover:opacity-90 cursor-pointer min-h-[44px]"
-            >
-              {savedNotice ? '¡Guardado!' : 'Guardar'}
-            </button>
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                className="rounded-2xl px-5 py-2.5 text-sm font-semibold bg-[var(--bujo-accent)] text-[#2a1b22] dark:text-[#1c1822] hover:opacity-90 cursor-pointer min-h-[44px]"
+              >
+                {savedNotice ? '¡Guardado!' : 'Guardar cambios'}
+              </button>
+            </div>
           </form>
         </div>
 

@@ -1,5 +1,5 @@
 export type PaperType = 'lined' | 'grid' | 'dot' | 'blank';
-export type MoodId = 'happy' | 'calm' | 'sleepy' | 'sad' | 'excited';
+export type MoodId = 'happy' | 'excited' | 'calm' | 'tired' | 'sad' | 'stressed';
 export type ThemeId = 'peach-cream' | 'lavender' | 'matcha' | 'sakura' | 'y2k-sky';
 export type AppView = 'home' | 'editor' | 'calendar' | 'themes' | 'profile';
 
@@ -76,13 +76,6 @@ export interface PageWidget {
   };
 }
 
-export interface GeminiTurn {
-  id: string;
-  role: 'user' | 'gemini';
-  text: string;
-  createdAt: string;
-}
-
 export interface JournalNote {
   id: string;
   notebookId: string;
@@ -104,8 +97,6 @@ export interface JournalNote {
   textBlocks: TextBlock[];
   widgets: PageWidget[];
   voiceClips: VoiceClip[];
-  journalChat?: GeminiTurn[];
-  geminiChatMode?: boolean;
   drawingDataUrl?: string;
   templateId?: string;
   updatedAt: string;
@@ -157,6 +148,9 @@ export interface CustomFontMeta {
 
 export interface UserSettings {
   userName: string;
+  petName: string;
+  musicUrl: string;
+  dailyMoods: Record<string, MoodId>; // ISO date -> mood logged directly from mascot or calendar
   avatarUrl: string;
   customAvatarKey?: string;
   darkMode: boolean;

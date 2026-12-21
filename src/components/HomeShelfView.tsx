@@ -18,11 +18,19 @@ import {
   Moon,
   Upload,
   BookOpen,
+  Music,
 } from 'lucide-react';
-import { AppState, Notebook } from '../types';
-import { COVER_PRESETS, MOOD_OPTIONS } from '../data/stickers';
-import { countNotesInNotebook, filterNotesByQuery, formatShortDateEs, sortNotebooks } from '../utils/journalHelpers';
+import { AppState, MoodId, Notebook } from '../types';
+import { COVER_PRESETS, MOOD_OPTIONS, normalizeMoodId } from '../data/stickers';
+import {
+  countNotesInNotebook,
+  filterNotesByQuery,
+  formatShortDateEs,
+  getTodayIso,
+  sortNotebooks,
+} from '../utils/journalHelpers';
 import { idbDelete, idbSet } from '../utils/indexedDb';
+import { CitrusMascot, MascotCornerCard } from './CitrusMascot';
 
 const SOLID_COVER_SWATCHES = [
   { name: 'Durazno', cover: '#f7d6c2', spine: '#e3b297', clasp: '#fff0d6' },
@@ -48,8 +56,11 @@ interface HomeShelfViewProps {
   onOpenSticky: () => void;
   onOpenPhotoBooth: () => void;
   onOpenQuickLists: () => void;
+  onOpenMusic: () => void;
   onOpenProfile: () => void;
   onCreateQuickNote: () => void;
+  onSelectDailyMood: (mood: MoodId) => void;
+  onRenamePet: (name: string) => void;
 }
 
 export const HomeShelfView: React.FC<HomeShelfViewProps> = ({
@@ -67,8 +78,11 @@ export const HomeShelfView: React.FC<HomeShelfViewProps> = ({
   onOpenSticky,
   onOpenPhotoBooth,
   onOpenQuickLists,
+  onOpenMusic,
   onOpenProfile,
   onCreateQuickNote,
+  onSelectDailyMood,
+  onRenamePet,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [onlyPinned, setOnlyPinned] = useState(false);
@@ -204,6 +218,8 @@ export const HomeShelfView: React.FC<HomeShelfViewProps> = ({
   const previewCount = notebookModal.editing
     ? countNotesInNotebook(state.notes, notebookModal.editing.id)
     : 0;
+  const todayIso = getTodayIso();
+  const todayMood = normalizeMoodId(state.settings.dailyMoods?.[todayIso]) ?? 'happy';
 
   return (
     <div className="w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-5 sm:pt-7 pb-28 md:pb-14">
@@ -230,7 +246,7 @@ export const HomeShelfView: React.FC<HomeShelfViewProps> = ({
             <p className="text-xs sm:text-sm text-[var(--bujo-ink-muted)] mt-0.5 flex items-center gap-2 tabular-nums">
               <span className="inline-flex items-center gap-1">
                 <Flame className="w-3.5 h-3.5 text-[#e58859]" />
-                {state.settings.streakDays} días
+                {state.settings.streakDays} {state.settings.streakDays === 1 ? 'día' : 'días'}
               </span>
               <span aria-hidden="true">·</span>
               <span className="inline-flex items-center gap-1">
@@ -279,6 +295,14 @@ export const HomeShelfView: React.FC<HomeShelfViewProps> = ({
       <nav aria-label="Accesos rápidos" className="mt-6 flex items-center gap-2.5 overflow-x-auto no-scrollbar pb-1">
         <button
           type="button"
+          onClick={onOpenMusic}
+          className="inline-flex items-center gap-2 rounded-2xl bg-[#efe6fb] dark:bg-[#3a2d4f] border border-[#c9b4ec] dark:border-[#634c8a] px-4 py-2 text-sm font-semibold text-[#6a41a8] dark:text-[#e1ccff] hover:brightness-95 transition whitespace-nowrap shrink-0 cursor-pointer min-h-[42px]"
+        >
+          <Music className="w-4 h-4" />
+          <span>Música</span>
+        </button>
+        <button
+          type="button"
           onClick={onOpenPhotoBooth}
           className="inline-flex items-center gap-2 rounded-2xl bg-[var(--bujo-surface)] border border-[var(--bujo-border)] px-4 py-2 text-sm font-medium text-[var(--bujo-ink)] hover:bg-[var(--bujo-accent-soft)] transition whitespace-nowrap shrink-0 cursor-pointer min-h-[42px]"
         >
@@ -315,6 +339,16 @@ export const HomeShelfView: React.FC<HomeShelfViewProps> = ({
           <span>Sticky Y2K</span>
         </button>
       </nav>
+
+      {/* Cozy Interactive Citrus Mascot Corner */}
+      <MascotCornerCard
+        userName={state.settings.userName}
+        petName={state.settings.petName || 'Yuzu'}
+        currentMood={todayMood}
+        darkMode={Boolean(state.settings.darkMode)}
+        onSelectMood={onSelectDailyMood}
+        onRenamePet={onRenamePet}
+      />
 
       {/* Section: Mis Cuadernos */}
       <section className="mt-10" aria-labelledby="shelf-heading">
@@ -510,7 +544,10 @@ export const HomeShelfView: React.FC<HomeShelfViewProps> = ({
               {visibleNotes.map((note) => {
                 const notebook = state.notebooks.find((b) => b.id === note.notebookId);
                 const isSecret = Boolean(note.isLocked || notebook?.isLocked);
-                const moodMeta = MOOD_OPTIONS.find((m) => m.id === note.mood);
+                const normalizedMood = normalizeMoodId(note.mood);
+                const moodMeta = normalizedMood
+                  ? MOOD_OPTIONS.find((m) => m.id === normalizedMood)
+                  : undefined;
 
                 return (
                   <article
@@ -534,9 +571,9 @@ export const HomeShelfView: React.FC<HomeShelfViewProps> = ({
                         </p>
                       </button>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        {moodMeta && (
-                          <span title={`Ánimo: ${moodMeta.label}`} className="text-xl leading-none">
-                            {moodMeta.emoji}
+                        {moodMeta && normalizedMood && (
+                          <span title={`Ánimo: ${moodMeta.label}`} className="inline-flex items-center">
+                            <CitrusMascot mood={normalizedMood} size={26} />
                           </span>
                         )}
                         <button

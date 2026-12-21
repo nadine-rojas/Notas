@@ -35,8 +35,7 @@ import {
   Sun,
   Moon,
   MoreVertical,
-  Loader2,
-  Undo2,
+  Music,
 } from 'lucide-react';
 import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
@@ -44,7 +43,6 @@ import {
   AppState,
   CustomFontMeta,
   CustomTemplate,
-  GeminiTurn,
   JournalNote,
   MoodId,
   Notebook,
@@ -61,10 +59,11 @@ import {
   CUSTOM_STICKERS,
   MONTHS_ES,
   MOOD_OPTIONS,
+  normalizeMoodId,
 } from '../data/stickers';
 import { idbDelete, idbGet, idbSet, registerUploadedFont } from '../utils/indexedDb';
 import { formatShortDateEs, sanitizeExternalUrl } from '../utils/journalHelpers';
-import { CuteMascot } from './CuteMascot';
+import { CitrusMascot } from './CitrusMascot';
 import { StickerVisual } from './StickerVisual';
 import { ColorWheelPicker } from './ColorWheelPicker';
 import { EditorWidgetCard } from './EditorWidgetCard';
@@ -80,7 +79,7 @@ interface JournalEditorViewProps {
   onUpdateNote: (noteId: string, patch: Partial<JournalNote>) => void;
   onDeleteNote: (noteId: string) => void;
   onAddCustomFont: (meta: CustomFontMeta) => void;
-  onAddCustomSticker: (meta: { id: string; label: string }) => void;
+  onAddCustomStickers: (items: { id: string; label: string }[]) => void;
   onAddPhotoMeta: (meta: SavedPhotoMeta) => void;
   onSaveTemplate: (tpl: CustomTemplate) => void;
   onAddResource: (res: ResourceLink) => void;
@@ -88,75 +87,13 @@ interface JournalEditorViewProps {
   onCycleTheme: () => void;
   onOpenPhotoBooth: () => void;
   onOpenSticky: () => void;
+  onOpenMusic: () => void;
   onRequestPatternSetup: () => void;
   onToggleDarkMode: () => void;
 }
 
 type LeftTab = 'style' | 'templates' | 'resources';
 type RightTab = 'stickers' | 'widgets';
-
-interface AutoGrowTurnTextareaProps {
-  value: string;
-  placeholder: string;
-  style: React.CSSProperties;
-  ariaLabel: string;
-  autoFocus?: boolean;
-  onChange: (val: string) => void;
-  onKeyDown?: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
-}
-
-const AutoGrowTurnTextarea: React.FC<AutoGrowTurnTextareaProps> = ({
-  value,
-  placeholder,
-  style,
-  ariaLabel,
-  autoFocus,
-  onChange,
-  onKeyDown,
-}) => {
-  const ref = useRef<HTMLTextAreaElement | null>(null);
-
-  const grow = useCallback(() => {
-    const el = ref.current;
-    if (!el) return;
-    const prevScrollY = window.scrollY;
-    el.style.height = 'auto';
-    el.style.height = `${Math.max(64, el.scrollHeight)}px`;
-    if (window.scrollY !== prevScrollY) {
-      window.scrollTo({ top: prevScrollY });
-    }
-  }, []);
-
-  useLayoutEffect(() => {
-    grow();
-  }, [value, style.fontSize, style.fontFamily, grow]);
-
-  useEffect(() => {
-    if (autoFocus && ref.current) {
-      ref.current.focus();
-    }
-  }, [autoFocus]);
-
-  useEffect(() => {
-    window.addEventListener('resize', grow);
-    return () => window.removeEventListener('resize', grow);
-  }, [grow]);
-
-  return (
-    <textarea
-      ref={ref}
-      rows={2}
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      onInput={grow}
-      onKeyDown={onKeyDown}
-      placeholder={placeholder}
-      aria-label={ariaLabel}
-      style={style}
-      className="relative z-10 block w-full min-h-[64px] bg-transparent resize-none overflow-hidden leading-[32px] focus:outline-none placeholder:opacity-45"
-    />
-  );
-};
 
 export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
   state,
@@ -169,7 +106,7 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
   onUpdateNote,
   onDeleteNote,
   onAddCustomFont,
-  onAddCustomSticker,
+  onAddCustomStickers,
   onAddPhotoMeta,
   onSaveTemplate,
   onAddResource,
@@ -177,6 +114,7 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
   onCycleTheme,
   onOpenPhotoBooth,
   onOpenSticky,
+  onOpenMusic,
   onRequestPatternSetup,
   onToggleDarkMode,
 }) => {
@@ -223,35 +161,24 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
   const [resError, setResError] = useState('');
   const [templateName, setTemplateName] = useState('');
   const [exportStatus, setExportStatus] = useState('');
-  const [geminiLoading, setGeminiLoading] = useState(false);
-  const [geminiError, setGeminiError] = useState('');
-  const [focusTurnId, setFocusTurnId] = useState<string | null>(null);
 
   const pageIndex = Math.max(0, notebookNotes.findIndex((n) => n.id === activeNote.id));
-  const geminiChatMode = Boolean(activeNote.geminiChatMode);
-  const journalChat = activeNote.journalChat ?? [];
-  const lastGeminiIndex = journalChat.reduce(
-    (acc, turn, idx) => (turn.role === 'gemini' ? idx : acc),
-    -1
-  );
-  const hasGeminiReply = lastGeminiIndex >= 0;
 
   // Auto-expand the main journal textarea without internal scrollbars or viewport jumps
   const resizeTextarea = useCallback(() => {
     const el = textareaRef.current;
     if (!el) return;
-    const minH = (activeNote.journalChat?.length ?? 0) > 0 ? 80 : 280;
     const prevScrollY = window.scrollY;
     el.style.height = 'auto';
-    el.style.height = `${Math.max(minH, el.scrollHeight)}px`;
+    el.style.height = `${Math.max(280, el.scrollHeight)}px`;
     if (window.scrollY !== prevScrollY) {
       window.scrollTo({ top: prevScrollY });
     }
-  }, [activeNote.journalChat?.length]);
+  }, []);
 
   useLayoutEffect(() => {
     resizeTextarea();
-  }, [activeNote.id, activeNote.content, activeNote.fontSize, activeNote.fontFamily, journalChat.length, resizeTextarea]);
+  }, [activeNote.id, activeNote.content, activeNote.fontSize, activeNote.fontFamily, resizeTextarea]);
 
   useEffect(() => {
     const onResize = () => resizeTextarea();
@@ -262,10 +189,9 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
     return () => window.removeEventListener('resize', onResize);
   }, [resizeTextarea]);
 
-  // Clear selection & transient Gemini errors when switching note pages
+  // Clear sticker selection when switching note pages
   useEffect(() => {
     setSelectedStickerId(null);
-    setGeminiError('');
   }, [activeNote.id]);
 
   // Delete currently selected sticker helper (persisted immediately via onUpdateNote)
@@ -301,97 +227,6 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [selectedStickerId, deleteSticker]);
-
-  // Gemini Modo Charla: ask Gemini to reply right below the user's writing on this page
-  const handleAskGemini = useCallback(async () => {
-    if (geminiLoading) return;
-    const hasText =
-      activeNote.content.trim().length > 0 ||
-      (activeNote.journalChat ?? []).some((t) => t.role === 'user' && t.text.trim().length > 0);
-    if (!hasText) {
-      setGeminiError('Escribe primero algo en tu hoja para que Gemini te responda.');
-      return;
-    }
-
-    setGeminiError('');
-    setGeminiLoading(true);
-    try {
-      const resp = await fetch('/api/gemini/journal-reply', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          noteTitle: activeNote.title,
-          mood: activeNote.mood ?? '',
-          content: activeNote.content,
-          history: activeNote.journalChat ?? [],
-        }),
-      });
-      const data = (await resp.json().catch(() => ({}))) as { reply?: string; error?: string };
-      if (!resp.ok || !data.reply) {
-        setGeminiError(data.error || 'No se pudo obtener respuesta de Gemini.');
-        return;
-      }
-
-      const now = new Date().toISOString();
-      const geminiTurn: GeminiTurn = {
-        id: `gem-${Date.now()}`,
-        role: 'gemini',
-        text: data.reply.trim(),
-        createdAt: now,
-      };
-      const nextUserTurn: GeminiTurn = {
-        id: `usr-${Date.now() + 1}`,
-        role: 'user',
-        text: '',
-        createdAt: now,
-      };
-
-      onUpdateNote(activeNote.id, {
-        geminiChatMode: true,
-        journalChat: [...(activeNote.journalChat ?? []), geminiTurn, nextUserTurn],
-      });
-      setFocusTurnId(nextUserTurn.id);
-    } catch {
-      setGeminiError('Error de conexión con Gemini. Verifica tu red e inténtalo de nuevo.');
-    } finally {
-      setGeminiLoading(false);
-    }
-  }, [activeNote, geminiLoading, onUpdateNote]);
-
-  const handleDeleteLastGeminiComment = useCallback(() => {
-    const current = activeNote.journalChat ?? [];
-    const idx = current.reduce((acc, t, i) => (t.role === 'gemini' ? i : acc), -1);
-    if (idx < 0) return;
-
-    const after = current.slice(idx + 1);
-    const before = current.slice(0, idx);
-    const trailingUserText = after
-      .filter((t) => t.role === 'user' && t.text.trim().length > 0)
-      .map((t) => t.text.trim())
-      .join('\n\n');
-
-    if (trailingUserText) {
-      // Preserve any text the user wrote below the deleted Gemini reply
-      if (before.length > 0 && before[before.length - 1].role === 'user') {
-        const merged = before.map((t, i) =>
-          i === before.length - 1
-            ? { ...t, text: t.text.trim() ? `${t.text.trim()}\n\n${trailingUserText}` : trailingUserText }
-            : t
-        );
-        onUpdateNote(activeNote.id, { journalChat: merged });
-      } else {
-        onUpdateNote(activeNote.id, {
-          content: activeNote.content.trim()
-            ? `${activeNote.content.trim()}\n\n${trailingUserText}`
-            : trailingUserText,
-          journalChat: before,
-        });
-      }
-    } else {
-      onUpdateNote(activeNote.id, { journalChat: before });
-    }
-    setGeminiError('');
-  }, [activeNote, onUpdateNote]);
 
   // Load IndexedDB assets (custom bg, polaroids, stickers, audio)
   useEffect(() => {
@@ -583,22 +418,52 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
     e.target.value = '';
   };
 
-  // --- Upload Custom Sticker (.png / .webp) ---
-  const handleStickerUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = async () => {
-      const dataUrl = String(reader.result);
-      const id = `cst-${Date.now()}`;
-      const label = file.name.replace(/\.[^.]+$/, '').slice(0, 18) || 'Sticker';
-      await idbSet('stickers', id, dataUrl);
-      setCustomStickerUrls((prev) => ({ ...prev, [id]: dataUrl }));
-      onAddCustomSticker({ id, label });
-      addSticker({ kind: 'image', label, src: dataUrl });
-    };
-    reader.readAsDataURL(file);
+  // --- Upload Multiple Custom Stickers in Batch (.png / .webp / .jpg / .svg) ---
+  const handleStickerUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
     e.target.value = '';
+    if (files.length === 0) return;
+
+    const baseTs = Date.now();
+    const readFile = (file: File, index: number) =>
+      new Promise<{ id: string; label: string; dataUrl: string } | null>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result !== 'string') {
+            resolve(null);
+            return;
+          }
+          const id = `cst-${baseTs}-${index}-${Math.random().toString(36).slice(2, 6)}`;
+          const label = file.name.replace(/\.[^.]+$/, '').slice(0, 22) || `Sticker ${index + 1}`;
+          resolve({ id, label, dataUrl: reader.result });
+        };
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(file);
+      });
+
+    const loaded = (await Promise.all(files.map(readFile))).filter(
+      (x): x is { id: string; label: string; dataUrl: string } => x !== null
+    );
+    if (loaded.length === 0) return;
+
+    await Promise.all(loaded.map((item) => idbSet('stickers', item.id, item.dataUrl)));
+
+    const newUrlMap: Record<string, string> = {};
+    const newMetas: { id: string; label: string }[] = [];
+    for (const item of loaded) {
+      newUrlMap[item.id] = item.dataUrl;
+      newMetas.push({ id: item.id, label: item.label });
+    }
+
+    setCustomStickerUrls((prev) => ({ ...prev, ...newUrlMap }));
+    onAddCustomStickers(newMetas);
+
+    if (loaded.length === 1) {
+      addSticker({ kind: 'image', label: loaded[0].label, src: loaded[0].dataUrl });
+    } else {
+      setExportStatus(`¡${loaded.length} stickers guardados en tu galería!`);
+      setTimeout(() => setExportStatus(''), 2600);
+    }
   };
 
   const addSticker = (preset: { kind: PlacedSticker['kind']; label: string; src?: string; bg?: string }) => {
@@ -1080,15 +945,24 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
 
   const renderStickersPanel = () => (
     <div className="space-y-4">
-      <label className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--bujo-accent)] text-white py-2.5 px-3 text-xs font-semibold hover:bg-[var(--bujo-accent-strong)] cursor-pointer shadow-sm">
+      <label className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--bujo-accent)] text-[#2a1b22] dark:text-[#1c1822] py-2.5 px-3 text-xs font-semibold hover:opacity-90 cursor-pointer shadow-sm">
         <Plus className="w-4 h-4" />
-        <span>Subir mi propio sticker (.png/.webp)</span>
-        <input type="file" accept=".png,.webp,.svg,image/png,image/webp" onChange={handleStickerUpload} className="hidden" />
+        <span>Subir stickers (uno o varios)</span>
+        <input
+          type="file"
+          accept="image/*"
+          multiple
+          onChange={handleStickerUpload}
+          className="hidden"
+        />
       </label>
 
       {state.customStickerIds.length > 0 && (
         <div>
-          <h4 className="text-xs font-semibold text-[var(--bujo-ink-muted)] mb-2">Mis stickers subidos</h4>
+          <h4 className="text-xs font-semibold text-[var(--bujo-ink-muted)] mb-2 flex items-center justify-between">
+            <span>Mis stickers subidos</span>
+            <span className="tabular-nums opacity-80">{state.customStickerIds.length}</span>
+          </h4>
           <div className="grid grid-cols-3 gap-2">
             {state.customStickerIds.map((st) => {
               const src = customStickerUrls[st.id];
@@ -1552,7 +1426,7 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
               className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 mb-4 border-b border-dashed"
             >
               <div className="flex items-center gap-2.5">
-                <CuteMascot mood={activeNote.mood || 'happy'} size={58} />
+                <CitrusMascot mood={normalizeMoodId(activeNote.mood) ?? 'happy'} size={62} />
                 <div>
                   <div
                     style={{ color: paperInkMuted }}
@@ -1589,13 +1463,13 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
               >
                 <div
                   style={{ color: paperInkMuted }}
-                  className="text-[11px] font-semibold mb-1"
+                  className="text-[11px] font-semibold mb-1.5"
                 >
                   ¿Cómo estuvo tu día hoy?
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1 flex-wrap">
                   {MOOD_OPTIONS.map((m) => {
-                    const active = activeNote.mood === m.id;
+                    const active = (normalizeMoodId(activeNote.mood) ?? 'happy') === m.id;
                     return (
                       <button
                         key={m.id}
@@ -1604,14 +1478,14 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
                         aria-label={`Estado de ánimo ${m.label}`}
                         aria-pressed={active}
                         onClick={() => onUpdateNote(activeNote.id, { mood: m.id as MoodId })}
-                        className={`w-9 h-9 rounded-xl flex items-center justify-center text-xl transition cursor-pointer ${
+                        className={`w-9 h-9 rounded-xl flex items-center justify-center transition cursor-pointer ${
                           active
-                            ? 'scale-110 shadow-sm ring-2 ring-[var(--bujo-accent)]/50'
+                            ? 'scale-110 shadow-sm ring-2 ring-[var(--bujo-accent)]/55'
                             : 'opacity-70 hover:opacity-100 hover:bg-black/5'
                         }`}
                         style={{ backgroundColor: active ? m.color : 'transparent' }}
                       >
-                        {m.emoji}
+                        <CitrusMascot mood={m.id} size={28} />
                       </button>
                     );
                   })}
@@ -1626,12 +1500,6 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
               value={activeNote.content}
               onChange={(e) => onUpdateNote(activeNote.id, { content: e.target.value })}
               onInput={resizeTextarea}
-              onKeyDown={(e) => {
-                if (geminiChatMode && (e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                  e.preventDefault();
-                  handleAskGemini();
-                }
-              }}
               placeholder="Escribe aquí tus pensamientos, planes o pequeños momentos de hoy..."
               aria-label="Contenido de la página del diario"
               style={{
@@ -1639,138 +1507,8 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
                 fontSize: `${activeNote.fontSize}px`,
                 color: isPaperDark && activeNote.textColor === '#4a3933' ? '#f4ecf4' : activeNote.textColor,
               }}
-              className={`relative z-10 block w-full bg-transparent resize-none overflow-hidden leading-[32px] focus:outline-none placeholder:opacity-45 ${
-                journalChat.length > 0 ? 'min-h-[80px]' : 'min-h-[280px]'
-              }`}
+              className="relative z-10 block w-full min-h-[280px] bg-transparent resize-none overflow-hidden leading-[32px] focus:outline-none placeholder:opacity-45"
             />
-
-            {/* Integrated Gemini Journal Chat Thread (writes right inside the same sheet) */}
-            {journalChat.length > 0 && (
-              <div className="relative z-10 mt-2 space-y-3">
-                {journalChat.map((turn, idx) => {
-                  if (turn.role === 'gemini') {
-                    const isLastGemini = idx === lastGeminiIndex;
-                    return (
-                      <div
-                        key={turn.id}
-                        data-testid="gemini-journal-reply"
-                        style={{
-                          fontFamily: activeNote.fontFamily,
-                          fontSize: `${Math.max(16, activeNote.fontSize - 1)}px`,
-                          color: isPaperDark ? '#e4ccff' : '#7b469e',
-                          backgroundColor: isPaperDark ? 'rgba(196, 158, 245, 0.13)' : 'rgba(165, 114, 209, 0.09)',
-                          borderColor: isPaperDark ? 'rgba(216, 180, 254, 0.45)' : 'rgba(139, 92, 186, 0.38)',
-                        }}
-                        className="relative rounded-r-2xl rounded-l-sm border-l-[3px] border-dashed pl-3.5 pr-9 py-2.5 leading-[28px]"
-                      >
-                        <span className="font-semibold mr-1.5">✨ Gemini:</span>
-                        <span className="whitespace-pre-wrap">{turn.text}</span>
-                        {isLastGemini && (
-                          <button
-                            type="button"
-                            onClick={handleDeleteLastGeminiComment}
-                            title="Borrar último comentario de Gemini"
-                            aria-label="Borrar último comentario de Gemini"
-                            className="absolute top-2 right-2 w-6 h-6 rounded-full flex items-center justify-center opacity-70 hover:opacity-100 hover:bg-black/10 transition cursor-pointer"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    );
-                  }
-
-                  return (
-                    <AutoGrowTurnTextarea
-                      key={turn.id}
-                      value={turn.text}
-                      autoFocus={focusTurnId === turn.id}
-                      ariaLabel="Continuar escribiendo en la charla del diario"
-                      placeholder="Sigue escribiendo tu respuesta aquí..."
-                      style={{
-                        fontFamily: activeNote.fontFamily,
-                        fontSize: `${activeNote.fontSize}px`,
-                        color: isPaperDark && activeNote.textColor === '#4a3933' ? '#f4ecf4' : activeNote.textColor,
-                      }}
-                      onChange={(val) =>
-                        onUpdateNote(activeNote.id, {
-                          journalChat: journalChat.map((t) => (t.id === turn.id ? { ...t, text: val } : t)),
-                        })
-                      }
-                      onKeyDown={(e) => {
-                        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                          e.preventDefault();
-                          handleAskGemini();
-                        }
-                      }}
-                    />
-                  );
-                })}
-              </div>
-            )}
-
-            {/* Gemini Modo Charla Bar (clean & cozy inside the sheet bottom) */}
-            {(geminiChatMode || geminiError) && (
-              <div
-                onClick={(e) => e.stopPropagation()}
-                style={{
-                  backgroundColor: isPaperDark ? 'rgba(54, 42, 74, 0.78)' : 'rgba(246, 238, 255, 0.85)',
-                  borderColor: isPaperDark ? 'rgba(196, 158, 245, 0.35)' : 'rgba(155, 114, 212, 0.32)',
-                }}
-                className="relative z-20 mt-4 rounded-2xl border border-dashed px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={geminiLoading}
-                    onClick={handleAskGemini}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#8c64cc] hover:bg-[#774fb8] disabled:opacity-65 text-white px-3.5 py-1.5 text-xs font-semibold shadow-sm transition cursor-pointer"
-                  >
-                    {geminiLoading ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Sparkles className="w-3.5 h-3.5" />
-                    )}
-                    <span>
-                      {geminiLoading ? 'Gemini está leyendo tu hoja...' : 'Responder en la hoja'}
-                    </span>
-                  </button>
-
-                  {hasGeminiReply && (
-                    <button
-                      type="button"
-                      onClick={handleDeleteLastGeminiComment}
-                      className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold hover:bg-black/5 transition cursor-pointer"
-                      style={{ color: isPaperDark ? '#e6c5dc' : '#8f4762' }}
-                    >
-                      <Undo2 className="w-3.5 h-3.5" />
-                      <span>Borrar último</span>
-                    </button>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-2 text-[11px]" style={{ color: paperInkMuted }}>
-                  <span className="hidden sm:inline">Modo Charla activo · Ctrl+Enter</span>
-                  <button
-                    type="button"
-                    aria-label="Desactivar Modo Charla"
-                    onClick={() => {
-                      setGeminiError('');
-                      onUpdateNote(activeNote.id, { geminiChatMode: false });
-                    }}
-                    className="w-6 h-6 rounded-lg flex items-center justify-center hover:bg-black/10 cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                {geminiError && (
-                  <p className="w-full text-xs font-medium text-[#c43f60] dark:text-[#ff9eb5] pt-0.5">
-                    {geminiError}
-                  </p>
-                )}
-              </div>
-            )}
 
             {/* Voice Clips Section */}
             {activeNote.voiceClips.length > 0 && (
@@ -2181,20 +1919,12 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
 
           <button
             type="button"
-            aria-pressed={geminiChatMode}
-            title="Activar o desactivar Modo Charla con Gemini en la hoja"
-            onClick={() => {
-              setGeminiError('');
-              onUpdateNote(activeNote.id, { geminiChatMode: !geminiChatMode });
-            }}
-            className={`flex flex-col items-center gap-0.5 px-1.5 sm:px-3 py-1 rounded-xl cursor-pointer shrink-0 min-w-[46px] sm:min-w-[62px] transition ${
-              geminiChatMode
-                ? 'bg-[#8c64cc] text-white shadow-sm'
-                : 'bg-[#efe6fb] dark:bg-[#3a2d4f] text-[#7348b5] dark:text-[#d9bfff] hover:brightness-95'
-            }`}
+            title="Abrir reproductor de música"
+            onClick={onOpenMusic}
+            className="flex flex-col items-center gap-0.5 px-1.5 sm:px-3 py-1 rounded-xl cursor-pointer shrink-0 min-w-[46px] sm:min-w-[62px] bg-[#efe6fb] dark:bg-[#3a2d4f] text-[#6a41a8] dark:text-[#e1ccff] hover:brightness-95 transition"
           >
-            <Sparkles className="w-4 h-4" />
-            <span className="text-[10px] font-bold">Gemini</span>
+            <Music className="w-4 h-4" />
+            <span className="text-[10px] font-bold">Música</span>
           </button>
 
           <button

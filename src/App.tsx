@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Home, Calendar, Plus, Palette, User, Sun, Moon } from 'lucide-react';
-import { AppState, AppView, JournalNote, Notebook, StickyNote, ThemeId } from './types';
+import { AppState, AppView, JournalNote, MoodId, Notebook, StickyNote, ThemeId } from './types';
 import { APP_THEMES, DEFAULT_AVATAR } from './data/stickers';
 import { createSeedState, loadPersistedState, savePersistedState } from './utils/seedData';
 import { calculateStreakUpdate, getTodayIso } from './utils/journalHelpers';
@@ -11,6 +11,7 @@ import { ThemeStoreView } from './components/ThemeStoreView';
 import { ProfileView } from './components/ProfileView';
 import { JournalEditorView } from './components/JournalEditorView';
 import { Y2KStickyNotes } from './components/Y2KStickyNotes';
+import { FloatingMusicPlayer } from './components/FloatingMusicPlayer';
 import { PatternLockModal, PatternModalMode } from './components/PatternLockModal';
 import { PhotoBoothModal, QuickListsModal } from './components/QuickModals';
 import { OfflineNotice, PWAInstallButton } from './components/PWAInstallButton';
@@ -20,6 +21,7 @@ export default function App() {
   const [view, setView] = useState<AppView>('home');
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
   const [stickyVisible, setStickyVisible] = useState(false);
+  const [musicOpen, setMusicOpen] = useState(false);
   const [photoBoothOpen, setPhotoBoothOpen] = useState(false);
   const [quickListsOpen, setQuickListsOpen] = useState(false);
   const [unlockedIds, setUnlockedIds] = useState<Set<string>>(() => new Set());
@@ -478,8 +480,25 @@ export default function App() {
             onOpenSticky={openSticky}
             onOpenPhotoBooth={() => setPhotoBoothOpen(true)}
             onOpenQuickLists={() => setQuickListsOpen(true)}
+            onOpenMusic={() => setMusicOpen(true)}
             onOpenProfile={() => setView('profile')}
             onCreateQuickNote={() => createQuickNote()}
+            onSelectDailyMood={(mood: MoodId) => {
+              const today = getTodayIso();
+              setState((prev) => ({
+                ...prev,
+                settings: {
+                  ...prev.settings,
+                  dailyMoods: { ...(prev.settings.dailyMoods ?? {}), [today]: mood },
+                },
+              }));
+            }}
+            onRenamePet={(name: string) =>
+              setState((prev) => ({
+                ...prev,
+                settings: { ...prev.settings, petName: name },
+              }))
+            }
           />
         )}
 
@@ -517,8 +536,8 @@ export default function App() {
             onAddCustomFont={(meta) =>
               setState((prev) => ({ ...prev, customFonts: [...prev.customFonts, meta] }))
             }
-            onAddCustomSticker={(meta) =>
-              setState((prev) => ({ ...prev, customStickerIds: [...prev.customStickerIds, meta] }))
+            onAddCustomStickers={(items) =>
+              setState((prev) => ({ ...prev, customStickerIds: [...prev.customStickerIds, ...items] }))
             }
             onAddPhotoMeta={(meta) =>
               setState((prev) => ({ ...prev, savedPhotos: [meta, ...prev.savedPhotos] }))
@@ -535,6 +554,7 @@ export default function App() {
             onCycleTheme={cycleTheme}
             onOpenPhotoBooth={() => setPhotoBoothOpen(true)}
             onOpenSticky={openSticky}
+            onOpenMusic={() => setMusicOpen(true)}
             onToggleDarkMode={toggleDarkMode}
             onRequestPatternSetup={() => setPatternModal({ mode: 'setup', title: 'Crea tu patrón secreto' })}
           />
@@ -543,6 +563,18 @@ export default function App() {
         {view === 'calendar' && (
           <CalendarView
             notes={state.notes}
+            dailyMoods={state.settings.dailyMoods ?? {}}
+            darkMode={Boolean(state.settings.darkMode)}
+            onToggleDarkMode={toggleDarkMode}
+            onSetDailyMood={(isoDate: string, mood: MoodId) =>
+              setState((prev) => ({
+                ...prev,
+                settings: {
+                  ...prev.settings,
+                  dailyMoods: { ...(prev.settings.dailyMoods ?? {}), [isoDate]: mood },
+                },
+              }))
+            }
             onOpenNote={openNote}
             onCreateNoteForDate={(isoDate) => createQuickNote(isoDate)}
           />
@@ -579,6 +611,9 @@ export default function App() {
             resolvedAvatarUrl={resolvedAvatarUrl}
             onUpdateName={(name) =>
               setState((prev) => ({ ...prev, settings: { ...prev.settings, userName: name } }))
+            }
+            onUpdatePetName={(name) =>
+              setState((prev) => ({ ...prev, settings: { ...prev.settings, petName: name } }))
             }
             onUploadAvatar={handleUploadAvatar}
             onResetAvatar={handleResetAvatar}
@@ -686,6 +721,19 @@ export default function App() {
             };
           })
         }
+      />
+
+      {/* Persistent Floating & Collapsible Music Player */}
+      <FloatingMusicPlayer
+        open={musicOpen}
+        musicUrl={state.settings.musicUrl ?? ''}
+        onSaveMusicUrl={(url: string) =>
+          setState((prev) => ({
+            ...prev,
+            settings: { ...prev.settings, musicUrl: url },
+          }))
+        }
+        onClose={() => setMusicOpen(false)}
       />
 
       {/* Photo Booth / Polaroids Modal */}

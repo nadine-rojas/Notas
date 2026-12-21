@@ -116,15 +116,87 @@ export const MONTHS_FULL_ES = [
   'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre',
 ];
 
-export const WEEKDAYS_ES = ['L', 'M', 'X', 'J', 'V', 'S', 'D'];
+export const WEEKDAYS_ES = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
 
-export const MOOD_OPTIONS: { id: MoodId; emoji: string; label: string; color: string }[] = [
-  { id: 'excited', emoji: '🤩', label: 'Radiante', color: '#fde6a2' },
-  { id: 'happy', emoji: '😊', label: 'Feliz', color: '#fbd3dc' },
-  { id: 'calm', emoji: '😌', label: 'En paz', color: '#cde8da' },
-  { id: 'sleepy', emoji: '😴', label: 'Con sueño', color: '#dcd5f6' },
-  { id: 'sad', emoji: '🥺', label: 'Sensible', color: '#cbe3f6' },
+export interface MoodOptionMeta {
+  id: MoodId;
+  emoji: string;
+  label: string;
+  color: string;
+  bodyColor: string;
+  bodyShade: string;
+  leafColor: string;
+  bubblePhrase: string;
+}
+
+export const MOOD_OPTIONS: MoodOptionMeta[] = [
+  {
+    id: 'happy',
+    emoji: '😊',
+    label: 'Feliz',
+    color: '#fff1b5',
+    bodyColor: '#ffe066',
+    bodyShade: '#f5be41',
+    leafColor: '#69b86c',
+    bubblePhrase: '¡Qué alegría verte sonreír hoy! Guardemos este momento bonito.',
+  },
+  {
+    id: 'excited',
+    emoji: '🤩',
+    label: 'Emocionado',
+    color: '#ffddc2',
+    bodyColor: '#ffae66',
+    bodyShade: '#f0873e',
+    leafColor: '#5eb062',
+    bubblePhrase: '¡Woooow, cuánta energía bonita! Cuéntamelo todo en tu cuaderno.',
+  },
+  {
+    id: 'calm',
+    emoji: '😌',
+    label: 'Tranquilo',
+    color: '#d4f2e3',
+    bodyColor: '#a8e6cf',
+    bodyShade: '#79cfa9',
+    leafColor: '#52a36f',
+    bubblePhrase: 'Respiramos despacito… qué lindo disfrutar un día en calma.',
+  },
+  {
+    id: 'tired',
+    emoji: '😴',
+    label: 'Cansado',
+    color: '#e7dcfb',
+    bodyColor: '#d4bdf5',
+    bodyShade: '#b395e3',
+    leafColor: '#76b58b',
+    bubblePhrase: 'Hoy hiciste suficiente. Date un descanso suavecito y mímate.',
+  },
+  {
+    id: 'sad',
+    emoji: '🥺',
+    label: 'Triste',
+    color: '#d4ecfc',
+    bodyColor: '#a9dcf5',
+    bodyShade: '#7abde3',
+    leafColor: '#6bb395',
+    bubblePhrase: 'Aquí estoy contigo abrazándote. Está bien sentirse sensible hoy.',
+  },
+  {
+    id: 'stressed',
+    emoji: '😣',
+    label: 'Estresado',
+    color: '#fbd9e5',
+    bodyColor: '#f9b4c9',
+    bodyShade: '#e588a6',
+    leafColor: '#6cb378',
+    bubblePhrase: 'Suelta todo lo que pesa en el papel; paso a paso lo resolvemos.',
+  },
 ];
+
+export const normalizeMoodId = (raw?: string): MoodId | undefined => {
+  if (!raw) return undefined;
+  if (raw === 'sleepy') return 'tired';
+  return MOOD_OPTIONS.some((m) => m.id === raw) ? (raw as MoodId) : undefined;
+};
 
 export const BUILTIN_FONTS: { label: string; family: string; vibe: string }[] = [
   { label: 'Quicksand', family: '"Quicksand", sans-serif', vibe: 'Limpia & cute' },

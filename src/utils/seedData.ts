@@ -20,6 +20,9 @@ export function createSeedState(): AppState {
     savedPhotos: [],
     settings: {
       userName: '',
+      petName: 'Yuzu',
+      musicUrl: '',
+      dailyMoods: {},
       avatarUrl: DEFAULT_AVATAR,
       customAvatarKey: undefined,
       darkMode: false,
