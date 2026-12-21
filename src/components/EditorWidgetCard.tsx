@@ -7,6 +7,7 @@ interface EditorWidgetCardProps {
   widget: PageWidget;
   onUpdate: (patch: Partial<PageWidget>) => void;
   onDelete: () => void;
+  onStartDrag: (e: React.PointerEvent, cardEl: HTMLElement | null) => void;
 }
 
 const LOFI_PLAYLIST = [
@@ -15,35 +16,17 @@ const LOFI_PLAYLIST = [
   { title: 'Afternoon Window', artist: 'Pastel Radio' },
 ];
 
-export const EditorWidgetCard: React.FC<EditorWidgetCardProps> = ({ widget, onUpdate, onDelete }) => {
-  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+export const EditorWidgetCard: React.FC<EditorWidgetCardProps> = ({
+  widget,
+  onUpdate,
+  onDelete,
+  onStartDrag,
+}) => {
+  const cardRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [trackIdx, setTrackIdx] = useState(0);
   const [newItemText, setNewItemText] = useState('');
-
-  const handlePointerDown = (e: React.PointerEvent) => {
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    dragRef.current = {
-      startX: e.clientX,
-      startY: e.clientY,
-      origX: widget.x,
-      origY: widget.y,
-    };
-  };
-
-  const handlePointerMove = (e: React.PointerEvent) => {
-    const d = dragRef.current;
-    if (!d) return;
-    onUpdate({
-      x: Math.max(8, Math.min(540, d.origX + (e.clientX - d.startX))),
-      y: Math.max(8, Math.min(620, d.origY + (e.clientY - d.startY))),
-    });
-  };
-
-  const handlePointerUp = () => {
-    dragRef.current = null;
-  };
 
   const togglePlay = () => {
     if (widget.data.audioUrl && audioRef.current) {
@@ -84,16 +67,17 @@ export const EditorWidgetCard: React.FC<EditorWidgetCardProps> = ({ widget, onUp
 
   return (
     <div
+      ref={cardRef}
+      data-testid="placed-widget"
       style={{ left: widget.x, top: widget.y }}
-      className="static sm:absolute z-20 w-full sm:w-[238px] rounded-2xl bg-[var(--bujo-surface)]/95 border border-dashed border-[var(--bujo-ink-muted)]/50 shadow-md p-2.5 backdrop-blur-[2px]"
+      onClick={(e) => e.stopPropagation()}
+      className="static sm:absolute z-20 sm:pointer-events-auto w-full sm:w-[238px] rounded-2xl bg-[var(--bujo-surface)]/95 border border-dashed border-[var(--bujo-ink-muted)]/50 shadow-md p-2.5 backdrop-blur-[2px]"
     >
       {/* Drag Handle & Remove */}
       <div className="flex items-center justify-between gap-2 mb-1.5">
         <div
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--bujo-ink-muted)] cursor-grab active:cursor-grabbing flex-1"
+          onPointerDown={(e) => onStartDrag(e, cardRef.current)}
+          className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--bujo-ink-muted)] cursor-grab active:cursor-grabbing flex-1 touch-none select-none"
         >
           <GripHorizontal className="w-3.5 h-3.5" />
           <span>

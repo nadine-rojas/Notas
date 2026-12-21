@@ -9,6 +9,8 @@ import {
   sortNotebooks,
   calculateStreakUpdate,
   countNotesInNotebook,
+  clampSheetPosition,
+  computeAutoScrollDelta,
 } from './journalHelpers';
 import type { JournalNote, Notebook } from '../types';
 
@@ -107,3 +109,28 @@ test('calculateStreakUpdate rewards consecutive days and prevents duplicate dail
     checkedIn: true,
   });
 });
+
+test('clampSheetPosition allows dragging to the full live height of a tall journal sheet', () => {
+  // Tall 2600px sheet, 780px wide, 60x60 sticker
+  assert.deepEqual(clampSheetPosition(320, 2100, 780, 2600, 60, 60, 8), {
+    x: 320,
+    y: 2100,
+  });
+  // Clamps neatly at bottom-right edge of the tall sheet
+  assert.deepEqual(clampSheetPosition(900, 3000, 780, 2600, 60, 60, 8), {
+    x: 712,
+    y: 2532,
+  });
+  // Clamps neatly at top-left edge
+  assert.deepEqual(clampSheetPosition(-40, -15, 780, 2600, 60, 60, 8), {
+    x: 4,
+    y: 4,
+  });
+});
+
+test('computeAutoScrollDelta scrolls smoothly near top and bottom viewport edges', () => {
+  assert.equal(computeAutoScrollDelta(450, 900), 0);
+  assert.ok(computeAutoScrollDelta(20, 900) < 0);
+  assert.ok(computeAutoScrollDelta(880, 900) > 0);
+});
+

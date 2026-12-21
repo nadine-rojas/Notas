@@ -110,3 +110,50 @@ export function calculateStreakUpdate(lastDate: string, today: string, currentSt
   }
   return { streak: 1, gemsBonus: 3, checkedIn: true };
 }
+
+/**
+ * Clamps a draggable item's top-left pixel coordinates against the full live
+ * dimensions of the journal sheet (no fixed viewport/height cap).
+ */
+export function clampSheetPosition(
+  rawX: number,
+  rawY: number,
+  sheetWidth: number,
+  sheetHeight: number,
+  itemWidth = 0,
+  itemHeight = 0,
+  padding = 8
+): { x: number; y: number } {
+  const minX = 4;
+  const minY = 4;
+  const maxX = Math.max(minX, Math.round(sheetWidth - itemWidth - padding));
+  const maxY = Math.max(minY, Math.round(sheetHeight - itemHeight - padding));
+  return {
+    x: Math.round(Math.max(minX, Math.min(maxX, rawX))),
+    y: Math.round(Math.max(minY, Math.min(maxY, rawY))),
+  };
+}
+
+/**
+ * Computes a vertical scroll step when dragging near the top or bottom edge
+ * of the viewport (accounting for sticky header and bottom toolbar).
+ */
+export function computeAutoScrollDelta(
+  pointerClientY: number,
+  viewportHeight: number,
+  topZone = 84,
+  bottomZone = 92,
+  maxSpeed = 18
+): number {
+  if (pointerClientY < topZone) {
+    const ratio = Math.min(1, (topZone - pointerClientY) / topZone);
+    return -Math.max(3, Math.round(ratio * maxSpeed));
+  }
+  const bottomStart = viewportHeight - bottomZone;
+  if (pointerClientY > bottomStart) {
+    const ratio = Math.min(1, (pointerClientY - bottomStart) / bottomZone);
+    return Math.max(3, Math.round(ratio * maxSpeed));
+  }
+  return 0;
+}
+

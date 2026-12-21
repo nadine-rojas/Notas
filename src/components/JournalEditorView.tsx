@@ -62,7 +62,12 @@ import {
   normalizeMoodId,
 } from '../data/stickers';
 import { idbDelete, idbGet, idbSet, registerUploadedFont } from '../utils/indexedDb';
-import { formatShortDateEs, sanitizeExternalUrl } from '../utils/journalHelpers';
+import {
+  clampSheetPosition,
+  computeAutoScrollDelta,
+  formatShortDateEs,
+  sanitizeExternalUrl,
+} from '../utils/journalHelpers';
 import { CitrusMascot } from './CitrusMascot';
 import { StickerVisual } from './StickerVisual';
 import { ColorWheelPicker } from './ColorWheelPicker';
@@ -122,13 +127,20 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const drawingActiveRef = useRef(false);
+  const activeNoteRef = useRef(activeNote);
+  activeNoteRef.current = activeNote;
+  const onUpdateNoteRef = useRef(onUpdateNote);
+  onUpdateNoteRef.current = onUpdateNote;
+
+  const lastPointerRef = useRef<{ clientX: number; clientY: number }>({ clientX: 0, clientY: 0 });
+  const autoScrollRafRef = useRef<number | null>(null);
   const dragRef = useRef<{
-    type: 'sticker' | 'polaroid' | 'textblock';
+    type: 'sticker' | 'polaroid' | 'textblock' | 'widget';
     id: string;
-    startX: number;
-    startY: number;
-    origX: number;
-    origY: number;
+    grabOffsetX: number;
+    grabOffsetY: number;
+    itemWidth: number;
+    itemHeight: number;
   } | null>(null);
 
   const [leftOpen, setLeftOpen] = useState(false);
@@ -343,43 +355,153 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
     onUpdateNote(activeNote.id, { drawingDataUrl: undefined });
   };
 
-  // --- Draggable sheet items ---
-  const startItemDrag = (
-    e: React.PointerEvent,
-    type: 'sticker' | 'polaroid' | 'textblock',
-    id: string,
-    origX: number,
-    origY: number
-  ) => {
-    if ((e.target as HTMLElement).closest('button, textarea, input')) return;
-    e.stopPropagation();
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    dragRef.current = { type, id, startX: e.clientX, startY: e.clientY, origX, origY };
-    if (type === 'sticker') setSelectedStickerId(id);
-  };
-
-  const moveItemDrag = (e: React.PointerEvent) => {
+  // --- Full-sheet pixel-accurate draggable items with viewport edge auto-scroll ---
+  const applyDraggedPosition = useCallback((clientX: number, clientY: number) => {
     const d = dragRef.current;
-    if (!d) return;
-    const nx = Math.max(4, Math.min(580, d.origX + (e.clientX - d.startX)));
-    const ny = Math.max(4, Math.min(640, d.origY + (e.clientY - d.startY)));
+    const sheetEl = sheetRef.current;
+    if (!d || !sheetEl) return;
+
+    const sheetRect = sheetEl.getBoundingClientRect();
+    const sheetWidth = sheetEl.offsetWidth || sheetRect.width;
+    const sheetHeight = Math.max(sheetEl.offsetHeight, sheetEl.scrollHeight);
+
+    const rawX = clientX - sheetRect.left - d.grabOffsetX;
+    const rawY = clientY - sheetRect.top - d.grabOffsetY;
+    const { x: nx, y: ny } = clampSheetPosition(
+      rawX,
+      rawY,
+      sheetWidth,
+      sheetHeight,
+      d.itemWidth,
+      d.itemHeight,
+      8
+    );
+
+    const note = activeNoteRef.current;
+    const update = onUpdateNoteRef.current;
     if (d.type === 'sticker') {
-      onUpdateNote(activeNote.id, {
-        stickers: activeNote.stickers.map((s) => (s.id === d.id ? { ...s, x: nx, y: ny } : s)),
+      update(note.id, {
+        stickers: note.stickers.map((s) => (s.id === d.id ? { ...s, x: nx, y: ny } : s)),
       });
     } else if (d.type === 'polaroid') {
-      onUpdateNote(activeNote.id, {
-        polaroids: activeNote.polaroids.map((p) => (p.id === d.id ? { ...p, x: nx, y: ny } : p)),
+      update(note.id, {
+        polaroids: note.polaroids.map((p) => (p.id === d.id ? { ...p, x: nx, y: ny } : p)),
+      });
+    } else if (d.type === 'textblock') {
+      update(note.id, {
+        textBlocks: note.textBlocks.map((t) => (t.id === d.id ? { ...t, x: nx, y: ny } : t)),
       });
     } else {
-      onUpdateNote(activeNote.id, {
-        textBlocks: activeNote.textBlocks.map((t) => (t.id === d.id ? { ...t, x: nx, y: ny } : t)),
+      update(note.id, {
+        widgets: note.widgets.map((w) => (w.id === d.id ? { ...w, x: nx, y: ny } : w)),
       });
     }
+  }, []);
+
+  const stopAutoScroll = useCallback(() => {
+    if (autoScrollRafRef.current !== null) {
+      cancelAnimationFrame(autoScrollRafRef.current);
+      autoScrollRafRef.current = null;
+    }
+  }, []);
+
+  const handleWindowPointerMove = useCallback(
+    (e: PointerEvent) => {
+      if (!dragRef.current) return;
+      lastPointerRef.current = { clientX: e.clientX, clientY: e.clientY };
+      applyDraggedPosition(e.clientX, e.clientY);
+    },
+    [applyDraggedPosition]
+  );
+
+  const endItemDrag = useCallback(() => {
+    dragRef.current = null;
+    stopAutoScroll();
+    window.removeEventListener('pointermove', handleWindowPointerMove);
+    window.removeEventListener('pointerup', endItemDrag);
+    window.removeEventListener('pointercancel', endItemDrag);
+  }, [handleWindowPointerMove, stopAutoScroll]);
+
+  const startAutoScrollLoop = useCallback(() => {
+    if (autoScrollRafRef.current !== null) return;
+    const step = () => {
+      if (!dragRef.current) {
+        autoScrollRafRef.current = null;
+        return;
+      }
+      const { clientX, clientY } = lastPointerRef.current;
+      const deltaY = computeAutoScrollDelta(clientY, window.innerHeight);
+      if (deltaY !== 0) {
+        const before = window.scrollY;
+        window.scrollBy(0, deltaY);
+        if (window.scrollY !== before) {
+          applyDraggedPosition(clientX, clientY);
+        }
+      }
+      autoScrollRafRef.current = requestAnimationFrame(step);
+    };
+    autoScrollRafRef.current = requestAnimationFrame(step);
+  }, [applyDraggedPosition]);
+
+  useEffect(() => {
+    return () => {
+      stopAutoScroll();
+      window.removeEventListener('pointermove', handleWindowPointerMove);
+      window.removeEventListener('pointerup', endItemDrag);
+      window.removeEventListener('pointercancel', endItemDrag);
+    };
+  }, [stopAutoScroll, handleWindowPointerMove, endItemDrag]);
+
+  const startItemDrag = (
+    e: React.PointerEvent,
+    type: 'sticker' | 'polaroid' | 'textblock' | 'widget',
+    id: string,
+    origX: number,
+    origY: number,
+    measureEl?: HTMLElement | null
+  ) => {
+    if ((e.target as HTMLElement).closest('button, textarea, input')) return;
+    const sheetEl = sheetRef.current;
+    if (!sheetEl) return;
+
+    e.stopPropagation();
+    const targetEl = measureEl ?? (e.currentTarget as HTMLElement);
+    const sheetRect = sheetEl.getBoundingClientRect();
+
+    const itemWidth = targetEl.offsetWidth || 64;
+    const itemHeight = targetEl.offsetHeight || 64;
+
+    dragRef.current = {
+      type,
+      id,
+      grabOffsetX: e.clientX - sheetRect.left - origX,
+      grabOffsetY: e.clientY - sheetRect.top - origY,
+      itemWidth,
+      itemHeight,
+    };
+    lastPointerRef.current = { clientX: e.clientX, clientY: e.clientY };
+
+    if (type === 'sticker') setSelectedStickerId(id);
+
+    window.addEventListener('pointermove', handleWindowPointerMove, { passive: true });
+    window.addEventListener('pointerup', endItemDrag);
+    window.addEventListener('pointercancel', endItemDrag);
+    startAutoScrollLoop();
   };
 
-  const endItemDrag = () => {
-    dragRef.current = null;
+  // Compute a comfortable pixel spawn Y inside the visible viewport area of the sheet
+  const getVisibleSpawnY = (fallbackY: number, itemHeight = 80) => {
+    const sheetEl = sheetRef.current;
+    if (!sheetEl) return fallbackY;
+    const rect = sheetEl.getBoundingClientRect();
+    const sheetHeight = Math.max(sheetEl.offsetHeight, sheetEl.scrollHeight);
+    const visibleTop = Math.max(12, 96 - rect.top);
+    const visibleBottom = Math.min(sheetHeight - itemHeight - 12, window.innerHeight - 110 - rect.top);
+    if (visibleBottom > visibleTop) {
+      const center = visibleTop + (visibleBottom - visibleTop) * 0.35;
+      return Math.round(Math.max(12, Math.min(sheetHeight - itemHeight - 12, center)));
+    }
+    return Math.round(Math.max(12, Math.min(Math.max(12, sheetHeight - itemHeight - 12), fallbackY)));
   };
 
   // --- Custom Font Upload (FontFace + IndexedDB) ---
@@ -474,7 +596,7 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
       src: preset.src,
       bg: preset.bg,
       x: 180 + Math.round(Math.random() * 140),
-      y: 120 + Math.round(Math.random() * 120),
+      y: getVisibleSpawnY(140, 64) + Math.round(Math.random() * 60),
       scale: 1,
       rotation: Math.round((Math.random() - 0.5) * 14),
     };
@@ -500,7 +622,7 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
         caption: 'Recuerdo bonito',
         dateLabel,
         x: 60 + Math.round(Math.random() * 100),
-        y: 260,
+        y: getVisibleSpawnY(260, 180),
         rotation: Math.round((Math.random() - 0.5) * 10),
       };
       setPhotoUrls((prev) => ({ ...prev, [imageId]: dataUrl }));
@@ -520,8 +642,8 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
         {
           id: `tb-${Date.now()}`,
           text: '“Un momento bonito para guardar...”',
-          x: 40,
-          y: 280 + (activeNote.textBlocks.length % 3) * 28,
+          x: 48,
+          y: getVisibleSpawnY(280, 96) + (activeNote.textBlocks.length % 3) * 24,
           bg,
         },
       ],
@@ -543,7 +665,7 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
     onUpdateNote(activeNote.id, {
       widgets: [
         ...activeNote.widgets,
-        { id: `w-${Date.now()}`, type, x: 48, y: 260, data: defaultData[type] },
+        { id: `w-${Date.now()}`, type, x: 52, y: getVisibleSpawnY(260, 140), data: defaultData[type] },
       ],
     });
     setMobileSheet(null);
@@ -1384,8 +1506,6 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
         <main className="flex-1 max-w-[780px] min-w-0 flex items-stretch justify-center">
           <div
             ref={sheetRef}
-            onPointerMove={moveItemDrag}
-            onPointerUp={endItemDrag}
             onClick={() => setSelectedStickerId(null)}
             style={{
               backgroundColor: activeNote.paperColor,
@@ -1545,12 +1665,16 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
               </div>
             )}
 
-            {/* Draggable Internal Bujo Widgets, Quotes, Polaroids & Stickers (stacked cleanly on mobile, freeform draggable on desktop) */}
-            <div className="flex flex-col gap-3 mt-4 sm:block sm:mt-0">
+            {/* Full-sheet absolute freeform layer for widgets, quotes, polaroids & stickers (stacked cleanly on mobile) */}
+            <div
+              data-testid="sheet-items-layer"
+              className="flex flex-col gap-3 mt-4 sm:block sm:mt-0 sm:absolute sm:inset-0 sm:z-20 sm:pointer-events-none"
+            >
               {activeNote.widgets.map((widget) => (
                 <EditorWidgetCard
                   key={widget.id}
                   widget={widget}
+                  onStartDrag={(e, el) => startItemDrag(e, 'widget', widget.id, widget.x, widget.y, el)}
                   onUpdate={(patch) =>
                     onUpdateNote(activeNote.id, {
                       widgets: activeNote.widgets.map((w) => (w.id === widget.id ? { ...w, ...patch } : w)),
@@ -1568,9 +1692,11 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
               {activeNote.textBlocks.map((tb) => (
                 <div
                   key={tb.id}
+                  data-testid="placed-textblock"
                   style={{ left: tb.x, top: tb.y, backgroundColor: tb.bg }}
                   onPointerDown={(e) => startItemDrag(e, 'textblock', tb.id, tb.x, tb.y)}
-                  className="relative sm:absolute z-20 w-full sm:w-56 rounded-2xl border-2 border-dashed border-[#8a6d62]/50 p-2.5 shadow-sm cursor-grab active:cursor-grabbing"
+                  onClick={(e) => e.stopPropagation()}
+                  className="relative sm:absolute sm:pointer-events-auto z-20 w-full sm:w-56 rounded-2xl border-2 border-dashed border-[#8a6d62]/50 p-2.5 shadow-sm cursor-grab active:cursor-grabbing touch-none"
                 >
                   <button
                     type="button"
@@ -1601,9 +1727,11 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
               {activeNote.polaroids.map((pol) => (
                 <div
                   key={pol.id}
+                  data-testid="placed-polaroid"
                   style={{ left: pol.x, top: pol.y, transform: `rotate(${pol.rotation}deg)` }}
                   onPointerDown={(e) => startItemDrag(e, 'polaroid', pol.id, pol.x, pol.y)}
-                  className="relative sm:absolute z-20 w-40 sm:w-36 mx-auto sm:mx-0 bg-white p-2 pb-3 rounded-[3px] border border-[var(--bujo-border)] shadow-lg cursor-grab active:cursor-grabbing"
+                  onClick={(e) => e.stopPropagation()}
+                  className="relative sm:absolute sm:pointer-events-auto z-20 w-40 sm:w-36 mx-auto sm:mx-0 bg-white p-2 pb-3 rounded-[3px] border border-[var(--bujo-border)] shadow-lg cursor-grab active:cursor-grabbing touch-none"
                 >
                   <button
                     type="button"
@@ -1661,7 +1789,7 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
                           e.stopPropagation();
                           setSelectedStickerId(st.id);
                         }}
-                        className={`relative sm:absolute cursor-grab active:cursor-grabbing select-none ${
+                        className={`relative sm:absolute sm:pointer-events-auto cursor-grab active:cursor-grabbing select-none touch-none ${
                           isSelected
                             ? 'z-50 ring-2 ring-dashed ring-[var(--bujo-accent-strong)] bg-white/25 rounded-xl p-1'
                             : 'z-30'
