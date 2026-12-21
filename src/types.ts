@@ -168,6 +168,20 @@ export interface SavedPhotoMeta {
   dateLabel: string;
 }
 
+export interface SavedMusicMeta {
+  id: string;
+  name: string;
+  fileName: string;
+  mimeType: string;
+  duration: number;
+  size: number;
+  uploadedAt: string;
+}
+
+export interface SavedMusicRecord extends SavedMusicMeta {
+  blob: Blob;
+}
+
 export interface AppState {
   notebooks: Notebook[];
   notes: JournalNote[];

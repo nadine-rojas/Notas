@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Music,
   X,
@@ -10,48 +10,156 @@ import {
   SkipBack,
   SkipForward,
   Volume2,
-  Upload,
+  Plus,
   Globe,
   Disc3,
   Trash2,
+  Loader2,
+  ListMusic,
 } from 'lucide-react';
+import type { SavedMusicRecord } from '../types';
 import { sanitizeExternalUrl } from '../utils/journalHelpers';
-
-interface LocalTrack {
-  id: string;
-  name: string;
-  url: string;
-}
+import {
+  deleteMusicTrack,
+  getAllMusicTracks,
+  saveMusicTrack,
+  updateMusicTrackDuration,
+} from '../utils/indexedDb';
+import {
+  cleanTrackTitle,
+  formatAudioTime,
+  formatUploadDateEs,
+  isSupportedAudioFile,
+  resolveNextTrackIndex,
+  resolveTrackStateAfterDelete,
+  sortTracksChronologically,
+} from '../utils/musicHelpers';
 
 interface FloatingMusicPlayerProps {
   open: boolean;
   musicUrl: string;
   onSaveMusicUrl: (url: string) => void;
+  onReopen?: () => void;
   onClose: () => void;
 }
 
+function probeAudioDuration(file: Blob): Promise<number> {
+  return new Promise((resolve) => {
+    if (typeof Audio === 'undefined') {
+      resolve(0);
+      return;
+    }
+    const tempUrl = URL.createObjectURL(file);
+    const probe = new Audio();
+    probe.preload = 'metadata';
+    let settled = false;
+
+    const finish = (sec: number) => {
+      if (settled) return;
+      settled = true;
+      probe.removeAttribute('src');
+      probe.load();
+      URL.revokeObjectURL(tempUrl);
+      resolve(Number.isFinite(sec) && sec > 0 ? sec : 0);
+    };
+
+    const timer = window.setTimeout(() => finish(0), 2500);
+    probe.onloadedmetadata = () => {
+      window.clearTimeout(timer);
+      finish(probe.duration);
+    };
+    probe.onerror = () => {
+      window.clearTimeout(timer);
+      finish(0);
+    };
+    probe.src = tempUrl;
+  });
+}
+
+const EqualizerBars: React.FC<{ active: boolean }> = ({ active }) => (
+  <span className="inline-flex items-end gap-[2px] h-3.5 w-3.5 shrink-0" aria-hidden="true">
+    <span className={`w-[3px] h-full rounded-full bg-current ${active ? 'eq-bar' : 'scale-y-50'}`} />
+    <span className={`w-[3px] h-full rounded-full bg-current ${active ? 'eq-bar eq-bar-2' : 'scale-y-90'}`} />
+    <span className={`w-[3px] h-full rounded-full bg-current ${active ? 'eq-bar eq-bar-3' : 'scale-y-40'}`} />
+  </span>
+);
+
 /**
- * Persistent floating & collapsible music player mounted at App root so
- * audio keeps playing uninterrupted while navigating or writing in notebooks.
+ * Persistent floating & collapsible music player mounted at App root.
+ * Stores uploaded audio blobs permanently inside IndexedDB ('saved_music')
+ * and keeps the <audio> element alive while navigating or writing notes.
  */
 export const FloatingMusicPlayer: React.FC<FloatingMusicPlayerProps> = ({
   open,
   musicUrl,
   onSaveMusicUrl,
+  onReopen,
   onClose,
 }) => {
   const [minimized, setMinimized] = useState(false);
-  const [tab, setTab] = useState<'web' | 'local'>(musicUrl ? 'web' : 'local');
+  const [tab, setTab] = useState<'library' | 'web'>('library');
   const [urlInput, setUrlInput] = useState(musicUrl);
   const [urlError, setUrlError] = useState('');
 
-  // Local MP3 / WAV player state
-  const [tracks, setTracks] = useState<LocalTrack[]>([]);
-  const [currentIdx, setCurrentIdx] = useState(0);
+  // Permanent IndexedDB audio library state
+  const [tracks, setTracks] = useState<SavedMusicRecord[]>([]);
+  const [loadingLibrary, setLoadingLibrary] = useState(true);
+  const [savingUploads, setSavingUploads] = useState(false);
+  const [libraryError, setLibraryError] = useState('');
+  const [currentTrackId, setCurrentTrackId] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
   const [volume, setVolume] = useState(0.75);
   const [progress, setProgress] = useState({ current: 0, duration: 0 });
+
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const objectUrlsRef = useRef<Map<string, string>>(new Map());
+  const loadedTrackIdRef = useRef<string | null>(null);
+  const wantPlayRef = useRef(false);
+  const isSwitchingTrackRef = useRef(false);
+
+  const getTrackObjectUrl = useCallback((track: SavedMusicRecord | undefined): string | undefined => {
+    if (!track) return undefined;
+    const cached = objectUrlsRef.current.get(track.id);
+    if (cached) return cached;
+    const url = URL.createObjectURL(track.blob);
+    objectUrlsRef.current.set(track.id, url);
+    return url;
+  }, []);
+
+  // Revoke all temporary ObjectURLs on unmount
+  useEffect(() => {
+    const map = objectUrlsRef.current;
+    return () => {
+      map.forEach((url) => URL.revokeObjectURL(url));
+      map.clear();
+    };
+  }, []);
+
+  // Hydrate saved songs automatically from IndexedDB on boot
+  useEffect(() => {
+    let alive = true;
+    const hydrate = async () => {
+      try {
+        const stored = await getAllMusicTracks();
+        if (!alive) return;
+        const sorted = sortTracksChronologically(stored);
+        setTracks(sorted);
+        if (sorted.length > 0) {
+          setCurrentTrackId((prev) => (prev && sorted.some((t) => t.id === prev) ? prev : sorted[0].id));
+        }
+      } catch {
+        if (alive) {
+          setLibraryError('No se pudo cargar tu biblioteca musical guardada.');
+        }
+      } finally {
+        if (alive) setLoadingLibrary(false);
+      }
+    };
+    hydrate();
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     setUrlInput(musicUrl);
@@ -63,15 +171,46 @@ export const FloatingMusicPlayer: React.FC<FloatingMusicPlayerProps> = ({
     }
   }, [volume]);
 
-  // Revoke object URLs on unmount
-  useEffect(() => {
-    return () => {
-      tracks.forEach((t) => URL.revokeObjectURL(t.url));
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const currentIdx = useMemo(
+    () => (currentTrackId ? tracks.findIndex((t) => t.id === currentTrackId) : -1),
+    [tracks, currentTrackId]
+  );
 
-  const currentTrack = tracks[currentIdx];
+  const currentTrack = currentIdx >= 0 ? tracks[currentIdx] : undefined;
+  const currentAudioSrc = useMemo(() => getTrackObjectUrl(currentTrack), [currentTrack, getTrackObjectUrl]);
+
+  // Synchronize <audio> element when active track changes
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el) return;
+
+    if (!currentTrack || !currentAudioSrc) {
+      loadedTrackIdRef.current = null;
+      wantPlayRef.current = false;
+      el.pause();
+      el.removeAttribute('src');
+      el.load();
+      setProgress({ current: 0, duration: 0 });
+      return;
+    }
+
+    if (loadedTrackIdRef.current !== currentTrack.id) {
+      loadedTrackIdRef.current = currentTrack.id;
+      isSwitchingTrackRef.current = true;
+      el.src = currentAudioSrc;
+      el.load();
+      isSwitchingTrackRef.current = false;
+      setProgress({ current: 0, duration: currentTrack.duration || 0 });
+      if (wantPlayRef.current) {
+        el.play()
+          .then(() => setPlaying(true))
+          .catch(() => {
+            wantPlayRef.current = false;
+            setPlaying(false);
+          });
+      }
+    }
+  }, [currentTrack, currentAudioSrc]);
 
   const handleSaveUrl = (e: React.FormEvent) => {
     e.preventDefault();
@@ -92,376 +231,633 @@ export const FloatingMusicPlayer: React.FC<FloatingMusicPlayerProps> = ({
     onSaveMusicUrl(safe);
   };
 
-  const handleUploadTracks = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleUploadTracks = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
-    if (files.length === 0) return;
-    const added: LocalTrack[] = files.map((file, i) => ({
-      id: `trk-${Date.now()}-${i}`,
-      name: file.name.replace(/\.[^.]+$/, ''),
-      url: URL.createObjectURL(file),
-    }));
-    const startIndex = tracks.length;
-    setTracks((prev) => [...prev, ...added]);
-    setTab('local');
-    if (tracks.length === 0) {
-      setCurrentIdx(startIndex);
-      setPlaying(true);
-    }
     e.target.value = '';
+    if (files.length === 0) return;
+
+    const validFiles = files.filter((file) => isSupportedAudioFile(file));
+    if (validFiles.length === 0) {
+      setLibraryError('Selecciona archivos de audio compatibles (.mp3, .wav, .ogg, .m4a).');
+      return;
+    }
+
+    setLibraryError(
+      validFiles.length < files.length
+        ? 'Algunos archivos se omitieron por no ser audio compatible (.mp3, .wav, .ogg, .m4a).'
+        : ''
+    );
+    setSavingUploads(true);
+    setTab('library');
+
+    try {
+      const baseTime = Date.now();
+      const created: SavedMusicRecord[] = [];
+
+      for (let i = 0; i < validFiles.length; i++) {
+        const file = validFiles[i];
+        const duration = await probeAudioDuration(file);
+        const record: SavedMusicRecord = {
+          id: `music-${baseTime}-${i}-${Math.random().toString(36).slice(2, 7)}`,
+          name: cleanTrackTitle(file.name),
+          fileName: file.name,
+          mimeType: file.type || 'audio/mpeg',
+          duration,
+          size: file.size,
+          uploadedAt: new Date(baseTime + i).toISOString(),
+          blob: file,
+        };
+        await saveMusicTrack(record);
+        created.push(record);
+      }
+
+      setTracks((prev) => sortTracksChronologically([...prev, ...created]));
+      if (!currentTrackId && created.length > 0) {
+        setCurrentTrackId(created[0].id);
+      }
+    } catch {
+      setLibraryError('No se pudieron guardar las canciones. Verifica el espacio disponible.');
+    } finally {
+      setSavingUploads(false);
+    }
   };
 
-  const togglePlay = () => {
+  const toggleCurrentPlay = () => {
     const el = audioRef.current;
     if (!el || !currentTrack) return;
     if (playing) {
+      wantPlayRef.current = false;
       el.pause();
       setPlaying(false);
     } else {
-      el.play().then(() => setPlaying(true)).catch(() => setPlaying(false));
+      wantPlayRef.current = true;
+      el.play()
+        .then(() => setPlaying(true))
+        .catch(() => {
+          wantPlayRef.current = false;
+          setPlaying(false);
+        });
     }
   };
 
-  const playIndex = (idx: number) => {
+  const handleTrackRowPlayPause = (track: SavedMusicRecord) => {
+    const el = audioRef.current;
+    if (track.id === currentTrackId) {
+      toggleCurrentPlay();
+      return;
+    }
+    wantPlayRef.current = true;
+    setCurrentTrackId(track.id);
+    setPlaying(true);
+    if (el && loadedTrackIdRef.current === track.id) {
+      el.play().catch(() => {
+        wantPlayRef.current = false;
+        setPlaying(false);
+      });
+    }
+  };
+
+  const skipTrack = (direction: 'next' | 'prev') => {
     if (tracks.length === 0) return;
-    const wrapped = (idx + tracks.length) % tracks.length;
-    setCurrentIdx(wrapped);
+    const nextIdx = resolveNextTrackIndex(currentIdx, tracks.length, direction);
+    if (nextIdx < 0) return;
+    const nextTrack = tracks[nextIdx];
+    const el = audioRef.current;
+    if (tracks.length === 1 && el) {
+      el.currentTime = 0;
+      wantPlayRef.current = true;
+      el.play()
+        .then(() => setPlaying(true))
+        .catch(() => {
+          wantPlayRef.current = false;
+          setPlaying(false);
+        });
+      return;
+    }
+    wantPlayRef.current = true;
+    setCurrentTrackId(nextTrack.id);
     setPlaying(true);
   };
 
-  useEffect(() => {
-    const el = audioRef.current;
-    if (!el || !currentTrack) return;
-    el.load();
-    if (playing) {
-      el.play().catch(() => setPlaying(false));
+  const handleDeleteTrack = async (track: SavedMusicRecord) => {
+    try {
+      await deleteMusicTrack(track.id);
+    } catch {
+      setLibraryError('No se pudo eliminar la canción.');
+      return;
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentTrack?.id]);
 
-  const removeTrack = (id: string) => {
-    setTracks((prev) => {
-      const target = prev.find((t) => t.id === id);
-      if (target) URL.revokeObjectURL(target.url);
-      const next = prev.filter((t) => t.id !== id);
-      if (next.length === 0) {
-        setPlaying(false);
-        setCurrentIdx(0);
-      } else if (currentIdx >= next.length) {
-        setCurrentIdx(next.length - 1);
+    const oldUrl = objectUrlsRef.current.get(track.id);
+    if (oldUrl) {
+      URL.revokeObjectURL(oldUrl);
+      objectUrlsRef.current.delete(track.id);
+    }
+
+    const { nextTracks, nextCurrentId, wasCurrentDeleted } = resolveTrackStateAfterDelete(
+      tracks,
+      currentTrackId,
+      track.id
+    );
+    setTracks(nextTracks);
+
+    if (wasCurrentDeleted) {
+      const keepPlaying = playing && nextCurrentId !== null;
+      wantPlayRef.current = keepPlaying;
+      setCurrentTrackId(nextCurrentId);
+      setPlaying(keepPlaying);
+      if (nextCurrentId === null) {
+        setProgress({ current: 0, duration: 0 });
       }
-      return next;
-    });
-  };
-
-  const formatTime = (sec: number) => {
-    if (!Number.isFinite(sec) || sec <= 0) return '0:00';
-    const m = Math.floor(sec / 60);
-    const s = Math.floor(sec % 60);
-    return `${m}:${String(s).padStart(2, '0')}`;
+    }
   };
 
   const safeEmbedUrl = sanitizeExternalUrl(musicUrl);
-
-  // Keep player mounted while open or while playing local audio / web embed in background
-  if (!open) {
-    return null;
-  }
+  const showFloatingMiniBar = !open && playing && Boolean(currentTrack);
 
   return (
-    <div
-      className={`fixed right-3 sm:right-5 z-[85] transition-all ${
-        minimized
-          ? 'bottom-20 w-[min(320px,calc(100vw-24px))]'
-          : 'bottom-20 w-[min(380px,calc(100vw-24px))]'
-      }`}
-    >
-      {/* Hidden persistent audio element */}
+    <>
+      {/* Always-mounted persistent <audio> element so playback survives navigation & panel close */}
       <audio
         ref={audioRef}
-        src={currentTrack?.url}
+        preload="metadata"
+        onLoadedMetadata={(e) => {
+          const realDuration = e.currentTarget.duration;
+          if (!currentTrack || !Number.isFinite(realDuration) || realDuration <= 0) return;
+          setProgress((prev) => ({ ...prev, duration: realDuration }));
+          if (!currentTrack.duration || Math.abs(currentTrack.duration - realDuration) > 0.5) {
+            setTracks((prev) =>
+              prev.map((t) => (t.id === currentTrack.id ? { ...t, duration: realDuration } : t))
+            );
+            updateMusicTrackDuration(currentTrack.id, realDuration).catch(() => {});
+          }
+        }}
         onTimeUpdate={(e) =>
           setProgress({
             current: e.currentTarget.currentTime,
-            duration: e.currentTarget.duration || 0,
+            duration: e.currentTarget.duration || currentTrack?.duration || 0,
           })
         }
-        onEnded={() => playIndex(currentIdx + 1)}
+        onPlay={() => setPlaying(true)}
+        onPause={() => {
+          if (!isSwitchingTrackRef.current && !audioRef.current?.ended) {
+            wantPlayRef.current = false;
+            setPlaying(false);
+          }
+        }}
+        onEnded={() => {
+          if (tracks.length === 0) return;
+          skipTrack('next');
+        }}
       />
 
-      <div className="rounded-3xl bg-[var(--bujo-surface)] border border-[var(--bujo-border)] shadow-2xl overflow-hidden">
-        {/* Top bar */}
-        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-[var(--bujo-surface-alt)] border-b border-[var(--bujo-border)]">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="w-7 h-7 rounded-xl bg-[var(--bujo-accent)] text-[#2a1b22] flex items-center justify-center shrink-0">
-              <Music className="w-4 h-4" />
-            </span>
-            <span className="font-display text-xs font-bold text-[var(--bujo-ink)] truncate">
-              {minimized && currentTrack
-                ? currentTrack.name
-                : minimized && safeEmbedUrl
-                  ? 'Música web activa'
-                  : 'Música & Ambiente'}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-1 shrink-0">
-            {minimized && currentTrack && (
-              <button
-                type="button"
-                aria-label={playing ? 'Pausar música' : 'Reproducir música'}
-                onClick={togglePlay}
-                className="w-7 h-7 rounded-lg bg-[var(--bujo-accent)] text-[#2a1b22] flex items-center justify-center cursor-pointer"
-              >
-                {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-              </button>
-            )}
-            <button
-              type="button"
-              aria-label={minimized ? 'Expandir reproductor' : 'Minimizar reproductor'}
-              title={minimized ? 'Expandir' : 'Minimizar'}
-              onClick={() => setMinimized((m) => !m)}
-              className="w-7 h-7 rounded-lg flex items-center justify-center text-[var(--bujo-ink-muted)] hover:bg-[var(--bujo-surface)] cursor-pointer"
-            >
-              {minimized ? <Maximize2 className="w-3.5 h-3.5" /> : <Minimize2 className="w-3.5 h-3.5" />}
-            </button>
-            <button
-              type="button"
-              aria-label="Cerrar reproductor"
-              title="Cerrar"
-              onClick={onClose}
-              className="w-7 h-7 rounded-lg flex items-center justify-center text-[var(--bujo-ink-muted)] hover:bg-[var(--bujo-surface)] hover:text-[#c95370] cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
+      {/* Discreet background playback pill when panel is closed while music is playing */}
+      {showFloatingMiniBar && currentTrack && (
+        <div
+          data-testid="music-background-pill"
+          className="fixed right-3 sm:right-5 bottom-20 z-[85] flex items-center gap-2 rounded-2xl bg-[var(--bujo-surface)] border border-[var(--bujo-border)] shadow-xl pl-3 pr-2 py-2 max-w-[min(320px,calc(100vw-24px))]"
+        >
+          <span className="text-[var(--bujo-accent-strong)] shrink-0">
+            <EqualizerBars active={playing} />
+          </span>
+          <button
+            type="button"
+            onClick={() => onReopen?.()}
+            className="min-w-0 flex-1 text-left text-xs font-bold text-[var(--bujo-ink)] truncate cursor-pointer"
+            title="Abrir biblioteca musical"
+          >
+            {currentTrack.name}
+          </button>
+          <button
+            type="button"
+            aria-label={playing ? 'Pausar música en segundo plano' : 'Reproducir música en segundo plano'}
+            onClick={toggleCurrentPlay}
+            className="w-7 h-7 rounded-lg bg-[var(--bujo-accent)] text-[#2a1b22] flex items-center justify-center shrink-0 cursor-pointer"
+          >
+            {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
+          </button>
+          <button
+            type="button"
+            aria-label="Siguiente canción"
+            onClick={() => skipTrack('next')}
+            className="w-7 h-7 rounded-lg text-[var(--bujo-ink-muted)] hover:bg-[var(--bujo-surface-alt)] flex items-center justify-center shrink-0 cursor-pointer"
+          >
+            <SkipForward className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            aria-label="Abrir reproductor de música"
+            onClick={() => onReopen?.()}
+            className="w-7 h-7 rounded-lg text-[var(--bujo-ink-muted)] hover:bg-[var(--bujo-surface-alt)] flex items-center justify-center shrink-0 cursor-pointer"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+          </button>
         </div>
+      )}
 
-        {/* Body (kept mounted when minimized so iframe stays alive!) */}
-        <div className={minimized ? 'h-0 overflow-hidden opacity-0 pointer-events-none' : 'p-3.5 space-y-3'}>
-          {/* Tabs */}
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[var(--bujo-surface-alt)]">
-            <button
-              type="button"
-              onClick={() => setTab('web')}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-semibold cursor-pointer ${
-                tab === 'web'
-                  ? 'bg-[var(--bujo-surface-strong)] text-[var(--bujo-ink)] shadow-sm'
-                  : 'text-[var(--bujo-ink-muted)]'
-              }`}
-            >
-              <Globe className="w-3.5 h-3.5" />
-              Mi página
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('local')}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-semibold cursor-pointer ${
-                tab === 'local'
-                  ? 'bg-[var(--bujo-surface-strong)] text-[var(--bujo-ink)] shadow-sm'
-                  : 'text-[var(--bujo-ink-muted)]'
-              }`}
-            >
-              <Disc3 className="w-3.5 h-3.5" />
-              Archivos ({tracks.length})
-            </button>
-          </div>
+      {/* Main collapsible floating panel */}
+      {open && (
+        <div
+          className={`fixed right-3 sm:right-5 z-[85] transition-all ${
+            minimized
+              ? 'bottom-20 w-[min(320px,calc(100vw-24px))]'
+              : 'bottom-20 w-[min(392px,calc(100vw-24px))]'
+          }`}
+        >
+          <div className="rounded-3xl bg-[var(--bujo-surface)] border border-[var(--bujo-border)] shadow-2xl overflow-hidden">
+            {/* Top bar */}
+            <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-[var(--bujo-surface-alt)] border-b border-[var(--bujo-border)]">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-7 h-7 rounded-xl bg-[var(--bujo-accent)] text-[#2a1b22] flex items-center justify-center shrink-0">
+                  {playing && currentTrack ? <EqualizerBars active /> : <Music className="w-4 h-4" />}
+                </span>
+                <span className="font-display text-xs font-bold text-[var(--bujo-ink)] truncate">
+                  {minimized && currentTrack
+                    ? currentTrack.name
+                    : minimized && safeEmbedUrl
+                      ? 'Música web activa'
+                      : 'Música & Biblioteca'}
+                </span>
+              </div>
 
-          {/* Web Embed Tab — keep iframe mounted while safeEmbedUrl exists */}
-          <div className={tab === 'web' ? 'space-y-2.5' : 'h-0 overflow-hidden opacity-0 pointer-events-none'}>
-            <form onSubmit={handleSaveUrl} className="flex items-center gap-1.5">
-              <input
-                type="text"
-                value={urlInput}
-                onChange={(e) => setUrlInput(e.target.value)}
-                placeholder="Pega la URL de tu página de música..."
-                aria-label="URL de tu página de música"
-                className="flex-1 min-w-0 rounded-xl bg-[var(--bujo-surface-alt)] border border-[var(--bujo-border)] px-3 py-2 text-xs text-[var(--bujo-ink)] placeholder:text-[var(--bujo-ink-muted)]/70 focus:outline-none focus:ring-2 focus:ring-[var(--bujo-accent)]"
-              />
-              <button
-                type="submit"
-                className="rounded-xl bg-[var(--bujo-accent)] text-[#2a1b22] px-3 py-2 text-xs font-bold hover:opacity-90 cursor-pointer shrink-0"
-              >
-                Abrir
-              </button>
-            </form>
-            {urlError && <p className="text-[11px] text-[#c95370]">{urlError}</p>}
-
-            {safeEmbedUrl ? (
-              <div className="space-y-2">
-                <div className="rounded-2xl border border-[var(--bujo-border)] overflow-hidden bg-[var(--bujo-surface-alt)]">
-                  <iframe
-                    src={safeEmbedUrl}
-                    title="Reproductor de música web"
-                    allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
-                    sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-presentation"
-                    className="w-full h-56 border-0 bg-white"
-                  />
-                </div>
-                <div className="flex items-center justify-between gap-2 text-[11px]">
-                  <a
-                    href={safeEmbedUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 font-semibold text-[var(--bujo-accent-strong)] hover:underline"
-                  >
-                    <ExternalLink className="w-3 h-3" />
-                    Abrir en nueva pestaña
-                  </a>
+              <div className="flex items-center gap-1 shrink-0">
+                {minimized && currentTrack && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setUrlInput('');
-                      onSaveMusicUrl('');
-                    }}
-                    className="text-[var(--bujo-ink-muted)] hover:text-[#c95370] cursor-pointer"
+                    aria-label={playing ? 'Pausar música' : 'Reproducir música'}
+                    onClick={toggleCurrentPlay}
+                    className="w-7 h-7 rounded-lg bg-[var(--bujo-accent)] text-[#2a1b22] flex items-center justify-center cursor-pointer"
                   >
-                    Quitar enlace
+                    {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
                   </button>
-                </div>
+                )}
+                <button
+                  type="button"
+                  aria-label={minimized ? 'Expandir reproductor' : 'Minimizar reproductor'}
+                  title={minimized ? 'Expandir' : 'Minimizar'}
+                  onClick={() => setMinimized((m) => !m)}
+                  className="w-7 h-7 rounded-lg flex items-center justify-center text-[var(--bujo-ink-muted)] hover:bg-[var(--bujo-surface)] cursor-pointer"
+                >
+                  {minimized ? <Maximize2 className="w-3.5 h-3.5" /> : <Minimize2 className="w-3.5 h-3.5" />}
+                </button>
+                <button
+                  type="button"
+                  aria-label="Cerrar reproductor"
+                  title={playing ? 'Ocultar panel (la música sigue sonando)' : 'Cerrar'}
+                  onClick={onClose}
+                  className="w-7 h-7 rounded-lg flex items-center justify-center text-[var(--bujo-ink-muted)] hover:bg-[var(--bujo-surface)] hover:text-[#c95370] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               </div>
-            ) : (
-              <div className="rounded-2xl border border-dashed border-[var(--bujo-border)] p-4 text-center text-xs text-[var(--bujo-ink-muted)] leading-relaxed">
-                Pega el enlace de tu página de música favorita (se guarda automáticamente para la próxima vez).
+            </div>
+
+            {/* Body (kept mounted when minimized so web iframe stays alive) */}
+            <div className={minimized ? 'h-0 overflow-hidden opacity-0 pointer-events-none' : 'p-3.5 space-y-3 max-h-[min(70vh,540px)] overflow-y-auto'}>
+              {/* Tabs */}
+              <div role="tablist" aria-label="Modos de música" className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[var(--bujo-surface-alt)]">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === 'library'}
+                  onClick={() => setTab('library')}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 px-2 text-xs font-semibold cursor-pointer transition ${
+                    tab === 'library'
+                      ? 'bg-[var(--bujo-surface-strong)] text-[var(--bujo-ink)] shadow-sm'
+                      : 'text-[var(--bujo-ink-muted)]'
+                  }`}
+                >
+                  <ListMusic className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
+                    Mi Música Guardada{tracks.length > 0 ? ` (${tracks.length})` : ''}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === 'web'}
+                  onClick={() => setTab('web')}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 px-2 text-xs font-semibold cursor-pointer transition ${
+                    tab === 'web'
+                      ? 'bg-[var(--bujo-surface-strong)] text-[var(--bujo-ink)] shadow-sm'
+                      : 'text-[var(--bujo-ink-muted)]'
+                  }`}
+                >
+                  <Globe className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Mi página</span>
+                </button>
               </div>
-            )}
-          </div>
 
-          {/* Local MP3 / WAV Player Tab */}
-          {tab === 'local' && (
-            <div className="space-y-3">
-              <label className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--bujo-accent-soft)] text-[var(--bujo-accent-strong)] border border-[var(--bujo-accent)]/35 px-3 py-2 text-xs font-semibold cursor-pointer hover:brightness-95 transition">
-                <Upload className="w-3.5 h-3.5" />
-                <span>Cargar audios (.mp3 / .wav)</span>
-                <input
-                  type="file"
-                  accept=".mp3,.wav,.ogg,.m4a,audio/*"
-                  multiple
-                  onChange={handleUploadTracks}
-                  className="hidden"
-                />
-              </label>
+              {/* Permanent IndexedDB Music Library Tab */}
+              {tab === 'library' && (
+                <div className="space-y-3" data-testid="saved-music-library">
+                  {/* Upload button */}
+                  <label className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--bujo-accent-soft)] text-[var(--bujo-accent-strong)] border border-[var(--bujo-accent)]/35 px-3 py-2.5 text-xs font-bold cursor-pointer hover:brightness-95 transition">
+                    {savingUploads ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Plus className="w-4 h-4" />
+                    )}
+                    <span>{savingUploads ? 'Guardando canciones...' : 'Subir canciones'}</span>
+                    <input
+                      type="file"
+                      accept=".mp3,.wav,.ogg,.m4a,audio/*"
+                      multiple
+                      disabled={savingUploads}
+                      aria-label="Subir canciones"
+                      onChange={handleUploadTracks}
+                      className="hidden"
+                    />
+                  </label>
 
-              {currentTrack ? (
-                <div className="rounded-2xl bg-[var(--bujo-surface-alt)] p-3 space-y-2.5">
-                  <div className="flex items-center gap-2.5">
-                    <div
-                      className={`w-9 h-9 rounded-xl bg-[var(--bujo-accent)]/25 text-[var(--bujo-accent-strong)] flex items-center justify-center shrink-0 ${
-                        playing ? 'animate-spin' : ''
-                      }`}
-                      style={{ animationDuration: '4s' }}
-                    >
-                      <Disc3 className="w-5 h-5" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-bold text-[var(--bujo-ink)] truncate">
-                        {currentTrack.name}
-                      </div>
-                      <div className="text-[10px] text-[var(--bujo-ink-muted)] tabular-nums">
-                        {formatTime(progress.current)} / {formatTime(progress.duration)}
-                      </div>
-                    </div>
-                  </div>
+                  {libraryError && (
+                    <p className="text-[11px] text-[#c95370] bg-[#fce8ed] dark:bg-[#432632] px-2.5 py-1.5 rounded-lg">
+                      {libraryError}
+                    </p>
+                  )}
 
-                  {/* Seek bar */}
-                  <input
-                    type="range"
-                    min={0}
-                    max={progress.duration || 1}
-                    step={0.1}
-                    value={Math.min(progress.current, progress.duration || 1)}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      if (audioRef.current) audioRef.current.currentTime = v;
-                      setProgress((p) => ({ ...p, current: v }));
-                    }}
-                    aria-label="Progreso de la canción"
-                    className="w-full accent-[var(--bujo-accent-strong)]"
-                  />
-
-                  {/* Playback & Volume controls */}
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        aria-label="Canción anterior"
-                        onClick={() => playIndex(currentIdx - 1)}
-                        className="w-8 h-8 rounded-xl bg-[var(--bujo-surface)] text-[var(--bujo-ink)] flex items-center justify-center hover:bg-[var(--bujo-accent-soft)] cursor-pointer"
-                      >
-                        <SkipBack className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={playing ? 'Pausar' : 'Reproducir'}
-                        onClick={togglePlay}
-                        className="w-9 h-9 rounded-xl bg-[var(--bujo-accent)] text-[#2a1b22] flex items-center justify-center hover:opacity-90 cursor-pointer shadow-sm"
-                      >
-                        {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="Siguiente canción"
-                        onClick={() => playIndex(currentIdx + 1)}
-                        className="w-8 h-8 rounded-xl bg-[var(--bujo-surface)] text-[var(--bujo-ink)] flex items-center justify-center hover:bg-[var(--bujo-accent-soft)] cursor-pointer"
-                      >
-                        <SkipForward className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 flex-1 max-w-[110px]">
-                      <Volume2 className="w-3.5 h-3.5 text-[var(--bujo-ink-muted)] shrink-0" />
-                      <input
-                        type="range"
-                        min={0}
-                        max={1}
-                        step={0.05}
-                        value={volume}
-                        onChange={(e) => setVolume(Number(e.target.value))}
-                        aria-label="Volumen"
-                        className="w-full accent-[var(--bujo-accent-strong)]"
-                      />
-                    </div>
-                  </div>
-
-                  {tracks.length > 1 && (
-                    <ul className="max-h-24 overflow-y-auto space-y-1 pt-1 border-t border-[var(--bujo-border)]">
-                      {tracks.map((t, i) => (
-                        <li
-                          key={t.id}
-                          className={`flex items-center justify-between gap-1 rounded-lg px-2 py-1 text-[11px] ${
-                            i === currentIdx
-                              ? 'bg-[var(--bujo-accent-soft)] text-[var(--bujo-accent-strong)] font-semibold'
-                              : 'text-[var(--bujo-ink)] hover:bg-[var(--bujo-surface)]'
+                  {/* Active Player Controls */}
+                  {currentTrack && (
+                    <div className="rounded-2xl bg-[var(--bujo-surface-alt)] border border-[var(--bujo-border)]/70 p-3 space-y-2.5">
+                      <div className="flex items-center gap-2.5">
+                        <div
+                          className={`w-10 h-10 rounded-xl bg-[var(--bujo-accent)]/25 text-[var(--bujo-accent-strong)] flex items-center justify-center shrink-0 ${
+                            playing ? 'animate-spin' : ''
                           }`}
+                          style={{ animationDuration: '4s' }}
                         >
+                          <Disc3 className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold text-[var(--bujo-ink)] truncate">
+                            {currentTrack.name}
+                          </div>
+                          <div className="text-[10px] text-[var(--bujo-ink-muted)] tabular-nums">
+                            {formatAudioTime(progress.current)} /{' '}
+                            {formatAudioTime(progress.duration || currentTrack.duration)}
+                          </div>
+                        </div>
+                        {playing && (
+                          <span className="text-[var(--bujo-accent-strong)] shrink-0">
+                            <EqualizerBars active />
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Seek / Progress bar */}
+                      {(() => {
+                        const maxDur = progress.duration || currentTrack.duration || 1;
+                        const clamped = Math.min(progress.current, maxDur);
+                        const pct = Math.max(0, Math.min(100, (clamped / maxDur) * 100));
+                        return (
+                          <input
+                            type="range"
+                            min={0}
+                            max={maxDur}
+                            step={0.1}
+                            value={clamped}
+                            onChange={(e) => {
+                              const v = Number(e.target.value);
+                              if (audioRef.current) audioRef.current.currentTime = v;
+                              setProgress((p) => ({ ...p, current: v }));
+                            }}
+                            style={{
+                              background: `linear-gradient(to right, var(--bujo-accent) ${pct}%, var(--bujo-border) ${pct}%)`,
+                            }}
+                            aria-label="Progreso de la canción"
+                            className="bujo-range w-full cursor-pointer"
+                          />
+                        );
+                      })()}
+
+                      {/* Transport & Volume */}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => playIndex(i)}
-                            className="truncate flex-1 text-left cursor-pointer"
+                            aria-label="Canción anterior"
+                            onClick={() => skipTrack('prev')}
+                            className="w-8 h-8 rounded-xl bg-[var(--bujo-surface)] text-[var(--bujo-ink)] flex items-center justify-center hover:bg-[var(--bujo-accent-soft)] cursor-pointer"
                           >
-                            {t.name}
+                            <SkipBack className="w-3.5 h-3.5" />
                           </button>
                           <button
                             type="button"
-                            aria-label={`Quitar ${t.name}`}
-                            onClick={() => removeTrack(t.id)}
-                            className="opacity-65 hover:opacity-100 hover:text-[#c95370] cursor-pointer"
+                            aria-label={playing ? 'Pausar' : 'Reproducir'}
+                            onClick={toggleCurrentPlay}
+                            className="w-9 h-9 rounded-xl bg-[var(--bujo-accent)] text-[#2a1b22] flex items-center justify-center hover:opacity-90 cursor-pointer shadow-sm"
                           >
-                            <Trash2 className="w-3 h-3" />
+                            {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
                           </button>
-                        </li>
-                      ))}
-                    </ul>
+                          <button
+                            type="button"
+                            aria-label="Siguiente canción"
+                            onClick={() => skipTrack('next')}
+                            className="w-8 h-8 rounded-xl bg-[var(--bujo-surface)] text-[var(--bujo-ink)] flex items-center justify-center hover:bg-[var(--bujo-accent-soft)] cursor-pointer"
+                          >
+                            <SkipForward className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 flex-1 max-w-[116px]">
+                          <Volume2 className="w-3.5 h-3.5 text-[var(--bujo-ink-muted)] shrink-0" />
+                          <input
+                            type="range"
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            value={volume}
+                            onChange={(e) => setVolume(Number(e.target.value))}
+                            style={{
+                              background: `linear-gradient(to right, var(--bujo-accent) ${volume * 100}%, var(--bujo-border) ${volume * 100}%)`,
+                            }}
+                            aria-label="Volumen"
+                            className="bujo-range w-full cursor-pointer"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Playlist List / Empty State */}
+                  {loadingLibrary ? (
+                    <div className="rounded-2xl bg-[var(--bujo-surface-alt)] p-5 flex items-center justify-center gap-2 text-xs text-[var(--bujo-ink-muted)]">
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Cargando tu biblioteca...
+                    </div>
+                  ) : tracks.length > 0 ? (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between px-1">
+                        <span className="text-[11px] font-bold text-[var(--bujo-ink-muted)]">
+                          Playlist guardada ({tracks.length})
+                        </span>
+                        <span className="text-[10px] text-[var(--bujo-ink-muted)]">
+                          Guardada en este dispositivo
+                        </span>
+                      </div>
+                      <ul
+                        data-testid="saved-music-list"
+                        className="max-h-52 overflow-y-auto space-y-1.5 pr-0.5"
+                      >
+                        {tracks.map((track) => {
+                          const isCurrent = track.id === currentTrackId;
+                          const isTrackPlaying = isCurrent && playing;
+                          const uploadDate = formatUploadDateEs(track.uploadedAt);
+
+                          return (
+                            <li
+                              key={track.id}
+                              data-testid="saved-music-item"
+                              data-active={isCurrent ? 'true' : 'false'}
+                              className={`flex items-center gap-2 rounded-2xl px-2.5 py-2 border transition ${
+                                isCurrent
+                                  ? 'bg-[var(--bujo-accent-soft)] border-[var(--bujo-accent)]/50'
+                                  : 'bg-[var(--bujo-surface-alt)]/60 border-transparent hover:border-[var(--bujo-border)]'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                aria-label={
+                                  isTrackPlaying
+                                    ? `Pausar ${track.name}`
+                                    : `Reproducir ${track.name}`
+                                }
+                                onClick={() => handleTrackRowPlayPause(track)}
+                                className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 cursor-pointer transition ${
+                                  isCurrent
+                                    ? 'bg-[var(--bujo-accent)] text-[#2a1b22] shadow-sm'
+                                    : 'bg-[var(--bujo-surface)] text-[var(--bujo-ink)] hover:bg-[var(--bujo-accent)]/30'
+                                }`}
+                              >
+                                {isTrackPlaying ? (
+                                  <Pause className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Play className="w-3.5 h-3.5 ml-0.5" />
+                                )}
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => handleTrackRowPlayPause(track)}
+                                className="min-w-0 flex-1 text-left cursor-pointer"
+                              >
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  {isTrackPlaying && (
+                                    <span className="text-[var(--bujo-accent-strong)] shrink-0">
+                                      <EqualizerBars active />
+                                    </span>
+                                  )}
+                                  <span
+                                    className={`text-xs truncate ${
+                                      isCurrent
+                                        ? 'font-bold text-[var(--bujo-accent-strong)]'
+                                        : 'font-semibold text-[var(--bujo-ink)]'
+                                    }`}
+                                  >
+                                    {track.name}
+                                  </span>
+                                </div>
+                                <div className="text-[10px] text-[var(--bujo-ink-muted)] tabular-nums truncate">
+                                  {track.duration > 0 ? formatAudioTime(track.duration) : 'Audio guardado'}
+                                  {uploadDate ? ` · ${uploadDate}` : ''}
+                                </div>
+                              </button>
+
+                              <button
+                                type="button"
+                                aria-label={`Eliminar ${track.name}`}
+                                title="Eliminar canción"
+                                onClick={() => handleDeleteTrack(track)}
+                                className="w-7 h-7 rounded-lg flex items-center justify-center text-[var(--bujo-ink-muted)] hover:bg-[var(--bujo-surface)] hover:text-[#c95370] shrink-0 cursor-pointer transition"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  ) : (
+                    <div
+                      data-testid="saved-music-empty"
+                      className="rounded-2xl border border-dashed border-[var(--bujo-border)] p-5 text-center space-y-1.5"
+                    >
+                      <div className="w-10 h-10 rounded-2xl bg-[var(--bujo-surface-alt)] text-[var(--bujo-accent-strong)] flex items-center justify-center mx-auto">
+                        <Music className="w-5 h-5" />
+                      </div>
+                      <p className="text-xs font-semibold text-[var(--bujo-ink)]">
+                        Tu biblioteca musical está vacía
+                      </p>
+                      <p className="text-[11px] text-[var(--bujo-ink-muted)] leading-relaxed">
+                        Sube tus canciones (.mp3, .wav, .ogg o .m4a) y se quedarán guardadas aunque cierres o recargues la app.
+                      </p>
+                    </div>
                   )}
                 </div>
-              ) : (
-                <div className="rounded-2xl border border-dashed border-[var(--bujo-border)] p-4 text-center text-xs text-[var(--bujo-ink-muted)]">
-                  Carga tus archivos .mp3 o .wav para escuchar música mientras escribes.
-                </div>
               )}
+
+              {/* Web Embed Tab — kept mounted while safeEmbedUrl exists */}
+              <div className={tab === 'web' ? 'space-y-2.5' : 'h-0 overflow-hidden opacity-0 pointer-events-none'}>
+                <form onSubmit={handleSaveUrl} className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={urlInput}
+                    onChange={(e) => setUrlInput(e.target.value)}
+                    placeholder="Pega la URL de tu página de música..."
+                    aria-label="URL de tu página de música"
+                    className="flex-1 min-w-0 rounded-xl bg-[var(--bujo-surface-alt)] border border-[var(--bujo-border)] px-3 py-2 text-xs text-[var(--bujo-ink)] placeholder:text-[var(--bujo-ink-muted)]/70 focus:outline-none focus:ring-2 focus:ring-[var(--bujo-accent)]"
+                  />
+                  <button
+                    type="submit"
+                    className="rounded-xl bg-[var(--bujo-accent)] text-[#2a1b22] px-3 py-2 text-xs font-bold hover:opacity-90 cursor-pointer shrink-0"
+                  >
+                    Abrir
+                  </button>
+                </form>
+                {urlError && <p className="text-[11px] text-[#c95370]">{urlError}</p>}
+
+                {safeEmbedUrl ? (
+                  <div className="space-y-2">
+                    <div className="rounded-2xl border border-[var(--bujo-border)] overflow-hidden bg-[var(--bujo-surface-alt)]">
+                      <iframe
+                        src={safeEmbedUrl}
+                        title="Reproductor de música web"
+                        allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+                        sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-presentation"
+                        className="w-full h-56 border-0 bg-white"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <a
+                        href={safeEmbedUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 font-semibold text-[var(--bujo-accent-strong)] hover:underline"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        Abrir en nueva pestaña
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUrlInput('');
+                          onSaveMusicUrl('');
+                        }}
+                        className="text-[var(--bujo-ink-muted)] hover:text-[#c95370] cursor-pointer"
+                      >
+                        Quitar enlace
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="rounded-2xl border border-dashed border-[var(--bujo-border)] p-4 text-center text-xs text-[var(--bujo-ink-muted)] leading-relaxed">
+                    Pega el enlace de tu página de música favorita (se guarda automáticamente para la próxima vez).
+                  </div>
+                )}
+              </div>
             </div>
-          )}
+          </div>
         </div>
-      </div>
-    </div>
+      )}
+    </>
   );
 };

@@ -733,6 +733,7 @@ export default function App() {
             settings: { ...prev.settings, musicUrl: url },
           }))
         }
+        onReopen={() => setMusicOpen(true)}
         onClose={() => setMusicOpen(false)}
       />
 

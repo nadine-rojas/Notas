@@ -282,10 +282,29 @@ body {
   animation: pattern-shake 0.34s ease-in-out;
 }
 
+@keyframes eq-bounce {
+  0%, 100% { transform: scaleY(0.35); }
+  50% { transform: scaleY(1); }
+}
+
+.eq-bar {
+  transform-origin: bottom;
+  animation: eq-bounce 0.85s ease-in-out infinite;
+}
+
+.eq-bar-2 {
+  animation-delay: 0.2s;
+}
+
+.eq-bar-3 {
+  animation-delay: 0.4s;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .mascot-bob,
   .mascot-eye,
-  .animate-shake {
+  .animate-shake,
+  .eq-bar {
     animation: none;
   }
 }
@@ -329,4 +348,35 @@ body {
   background: conic-gradient(
     #f9d6df, #fde4cf, #fcf4c2, #d4f0dc, #cde9fb, #e2d4f8, #f8d4ec, #f9d6df
   );
+}
+
+.bujo-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--bujo-border);
+  outline: none;
+}
+
+.bujo-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: var(--bujo-accent-strong);
+  border: 2px solid var(--bujo-surface-strong);
+  box-shadow: 0 1px 4px rgba(74, 57, 51, 0.22);
+  cursor: pointer;
+}
+
+.bujo-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: var(--bujo-accent-strong);
+  border: 2px solid var(--bujo-surface-strong);
+  box-shadow: 0 1px 4px rgba(74, 57, 51, 0.22);
+  cursor: pointer;
 }
