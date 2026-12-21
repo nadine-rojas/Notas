@@ -76,6 +76,13 @@ export interface PageWidget {
   };
 }
 
+export interface GeminiTurn {
+  id: string;
+  role: 'user' | 'gemini';
+  text: string;
+  createdAt: string;
+}
+
 export interface JournalNote {
   id: string;
   notebookId: string;
@@ -97,6 +104,8 @@ export interface JournalNote {
   textBlocks: TextBlock[];
   widgets: PageWidget[];
   voiceClips: VoiceClip[];
+  journalChat?: GeminiTurn[];
+  geminiChatMode?: boolean;
   drawingDataUrl?: string;
   templateId?: string;
   updatedAt: string;

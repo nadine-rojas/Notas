@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ChevronLeft,
@@ -35,6 +35,8 @@ import {
   Sun,
   Moon,
   MoreVertical,
+  Loader2,
+  Undo2,
 } from 'lucide-react';
 import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
@@ -42,6 +44,7 @@ import {
   AppState,
   CustomFontMeta,
   CustomTemplate,
+  GeminiTurn,
   JournalNote,
   MoodId,
   Notebook,
@@ -92,6 +95,69 @@ interface JournalEditorViewProps {
 type LeftTab = 'style' | 'templates' | 'resources';
 type RightTab = 'stickers' | 'widgets';
 
+interface AutoGrowTurnTextareaProps {
+  value: string;
+  placeholder: string;
+  style: React.CSSProperties;
+  ariaLabel: string;
+  autoFocus?: boolean;
+  onChange: (val: string) => void;
+  onKeyDown?: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
+}
+
+const AutoGrowTurnTextarea: React.FC<AutoGrowTurnTextareaProps> = ({
+  value,
+  placeholder,
+  style,
+  ariaLabel,
+  autoFocus,
+  onChange,
+  onKeyDown,
+}) => {
+  const ref = useRef<HTMLTextAreaElement | null>(null);
+
+  const grow = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    const prevScrollY = window.scrollY;
+    el.style.height = 'auto';
+    el.style.height = `${Math.max(64, el.scrollHeight)}px`;
+    if (window.scrollY !== prevScrollY) {
+      window.scrollTo({ top: prevScrollY });
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    grow();
+  }, [value, style.fontSize, style.fontFamily, grow]);
+
+  useEffect(() => {
+    if (autoFocus && ref.current) {
+      ref.current.focus();
+    }
+  }, [autoFocus]);
+
+  useEffect(() => {
+    window.addEventListener('resize', grow);
+    return () => window.removeEventListener('resize', grow);
+  }, [grow]);
+
+  return (
+    <textarea
+      ref={ref}
+      rows={2}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      onInput={grow}
+      onKeyDown={onKeyDown}
+      placeholder={placeholder}
+      aria-label={ariaLabel}
+      style={style}
+      className="relative z-10 block w-full min-h-[64px] bg-transparent resize-none overflow-hidden leading-[32px] focus:outline-none placeholder:opacity-45"
+    />
+  );
+};
+
 export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
   state,
   notebook,
@@ -116,6 +182,7 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
 }) => {
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const drawingActiveRef = useRef(false);
   const dragRef = useRef<{
     type: 'sticker' | 'polaroid' | 'textblock';
@@ -156,8 +223,175 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
   const [resError, setResError] = useState('');
   const [templateName, setTemplateName] = useState('');
   const [exportStatus, setExportStatus] = useState('');
+  const [geminiLoading, setGeminiLoading] = useState(false);
+  const [geminiError, setGeminiError] = useState('');
+  const [focusTurnId, setFocusTurnId] = useState<string | null>(null);
 
   const pageIndex = Math.max(0, notebookNotes.findIndex((n) => n.id === activeNote.id));
+  const geminiChatMode = Boolean(activeNote.geminiChatMode);
+  const journalChat = activeNote.journalChat ?? [];
+  const lastGeminiIndex = journalChat.reduce(
+    (acc, turn, idx) => (turn.role === 'gemini' ? idx : acc),
+    -1
+  );
+  const hasGeminiReply = lastGeminiIndex >= 0;
+
+  // Auto-expand the main journal textarea without internal scrollbars or viewport jumps
+  const resizeTextarea = useCallback(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const minH = (activeNote.journalChat?.length ?? 0) > 0 ? 80 : 280;
+    const prevScrollY = window.scrollY;
+    el.style.height = 'auto';
+    el.style.height = `${Math.max(minH, el.scrollHeight)}px`;
+    if (window.scrollY !== prevScrollY) {
+      window.scrollTo({ top: prevScrollY });
+    }
+  }, [activeNote.journalChat?.length]);
+
+  useLayoutEffect(() => {
+    resizeTextarea();
+  }, [activeNote.id, activeNote.content, activeNote.fontSize, activeNote.fontFamily, journalChat.length, resizeTextarea]);
+
+  useEffect(() => {
+    const onResize = () => resizeTextarea();
+    window.addEventListener('resize', onResize);
+    if (document.fonts?.ready) {
+      document.fonts.ready.then(resizeTextarea).catch(() => {});
+    }
+    return () => window.removeEventListener('resize', onResize);
+  }, [resizeTextarea]);
+
+  // Clear selection & transient Gemini errors when switching note pages
+  useEffect(() => {
+    setSelectedStickerId(null);
+    setGeminiError('');
+  }, [activeNote.id]);
+
+  // Delete currently selected sticker helper (persisted immediately via onUpdateNote)
+  const deleteSticker = useCallback(
+    (stickerId: string) => {
+      onUpdateNote(activeNote.id, {
+        stickers: activeNote.stickers.filter((x) => x.id !== stickerId),
+      });
+      setSelectedStickerId((cur) => (cur === stickerId ? null : cur));
+    },
+    [activeNote.id, activeNote.stickers, onUpdateNote]
+  );
+
+  // Support Delete / Suprimir / Backspace keyboard deletion for the selected sticker
+  useEffect(() => {
+    if (!selectedStickerId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditingText =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if (isEditingText) return;
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        deleteSticker(selectedStickerId);
+      } else if (e.key === 'Escape') {
+        setSelectedStickerId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedStickerId, deleteSticker]);
+
+  // Gemini Modo Charla: ask Gemini to reply right below the user's writing on this page
+  const handleAskGemini = useCallback(async () => {
+    if (geminiLoading) return;
+    const hasText =
+      activeNote.content.trim().length > 0 ||
+      (activeNote.journalChat ?? []).some((t) => t.role === 'user' && t.text.trim().length > 0);
+    if (!hasText) {
+      setGeminiError('Escribe primero algo en tu hoja para que Gemini te responda.');
+      return;
+    }
+
+    setGeminiError('');
+    setGeminiLoading(true);
+    try {
+      const resp = await fetch('/api/gemini/journal-reply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          noteTitle: activeNote.title,
+          mood: activeNote.mood ?? '',
+          content: activeNote.content,
+          history: activeNote.journalChat ?? [],
+        }),
+      });
+      const data = (await resp.json().catch(() => ({}))) as { reply?: string; error?: string };
+      if (!resp.ok || !data.reply) {
+        setGeminiError(data.error || 'No se pudo obtener respuesta de Gemini.');
+        return;
+      }
+
+      const now = new Date().toISOString();
+      const geminiTurn: GeminiTurn = {
+        id: `gem-${Date.now()}`,
+        role: 'gemini',
+        text: data.reply.trim(),
+        createdAt: now,
+      };
+      const nextUserTurn: GeminiTurn = {
+        id: `usr-${Date.now() + 1}`,
+        role: 'user',
+        text: '',
+        createdAt: now,
+      };
+
+      onUpdateNote(activeNote.id, {
+        geminiChatMode: true,
+        journalChat: [...(activeNote.journalChat ?? []), geminiTurn, nextUserTurn],
+      });
+      setFocusTurnId(nextUserTurn.id);
+    } catch {
+      setGeminiError('Error de conexión con Gemini. Verifica tu red e inténtalo de nuevo.');
+    } finally {
+      setGeminiLoading(false);
+    }
+  }, [activeNote, geminiLoading, onUpdateNote]);
+
+  const handleDeleteLastGeminiComment = useCallback(() => {
+    const current = activeNote.journalChat ?? [];
+    const idx = current.reduce((acc, t, i) => (t.role === 'gemini' ? i : acc), -1);
+    if (idx < 0) return;
+
+    const after = current.slice(idx + 1);
+    const before = current.slice(0, idx);
+    const trailingUserText = after
+      .filter((t) => t.role === 'user' && t.text.trim().length > 0)
+      .map((t) => t.text.trim())
+      .join('\n\n');
+
+    if (trailingUserText) {
+      // Preserve any text the user wrote below the deleted Gemini reply
+      if (before.length > 0 && before[before.length - 1].role === 'user') {
+        const merged = before.map((t, i) =>
+          i === before.length - 1
+            ? { ...t, text: t.text.trim() ? `${t.text.trim()}\n\n${trailingUserText}` : trailingUserText }
+            : t
+        );
+        onUpdateNote(activeNote.id, { journalChat: merged });
+      } else {
+        onUpdateNote(activeNote.id, {
+          content: activeNote.content.trim()
+            ? `${activeNote.content.trim()}\n\n${trailingUserText}`
+            : trailingUserText,
+          journalChat: before,
+        });
+      }
+    } else {
+      onUpdateNote(activeNote.id, { journalChat: before });
+    }
+    setGeminiError('');
+  }, [activeNote, onUpdateNote]);
 
   // Load IndexedDB assets (custom bg, polaroids, stickers, audio)
   useEffect(() => {
@@ -1387,8 +1621,17 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
 
             {/* Main Editable Journal Prose */}
             <textarea
+              ref={textareaRef}
+              rows={8}
               value={activeNote.content}
               onChange={(e) => onUpdateNote(activeNote.id, { content: e.target.value })}
+              onInput={resizeTextarea}
+              onKeyDown={(e) => {
+                if (geminiChatMode && (e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  handleAskGemini();
+                }
+              }}
               placeholder="Escribe aquí tus pensamientos, planes o pequeños momentos de hoy..."
               aria-label="Contenido de la página del diario"
               style={{
@@ -1396,8 +1639,138 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
                 fontSize: `${activeNote.fontSize}px`,
                 color: isPaperDark && activeNote.textColor === '#4a3933' ? '#f4ecf4' : activeNote.textColor,
               }}
-              className="relative z-10 w-full min-h-[280px] bg-transparent resize-y leading-[32px] focus:outline-none placeholder:opacity-45"
+              className={`relative z-10 block w-full bg-transparent resize-none overflow-hidden leading-[32px] focus:outline-none placeholder:opacity-45 ${
+                journalChat.length > 0 ? 'min-h-[80px]' : 'min-h-[280px]'
+              }`}
             />
+
+            {/* Integrated Gemini Journal Chat Thread (writes right inside the same sheet) */}
+            {journalChat.length > 0 && (
+              <div className="relative z-10 mt-2 space-y-3">
+                {journalChat.map((turn, idx) => {
+                  if (turn.role === 'gemini') {
+                    const isLastGemini = idx === lastGeminiIndex;
+                    return (
+                      <div
+                        key={turn.id}
+                        data-testid="gemini-journal-reply"
+                        style={{
+                          fontFamily: activeNote.fontFamily,
+                          fontSize: `${Math.max(16, activeNote.fontSize - 1)}px`,
+                          color: isPaperDark ? '#e4ccff' : '#7b469e',
+                          backgroundColor: isPaperDark ? 'rgba(196, 158, 245, 0.13)' : 'rgba(165, 114, 209, 0.09)',
+                          borderColor: isPaperDark ? 'rgba(216, 180, 254, 0.45)' : 'rgba(139, 92, 186, 0.38)',
+                        }}
+                        className="relative rounded-r-2xl rounded-l-sm border-l-[3px] border-dashed pl-3.5 pr-9 py-2.5 leading-[28px]"
+                      >
+                        <span className="font-semibold mr-1.5">✨ Gemini:</span>
+                        <span className="whitespace-pre-wrap">{turn.text}</span>
+                        {isLastGemini && (
+                          <button
+                            type="button"
+                            onClick={handleDeleteLastGeminiComment}
+                            title="Borrar último comentario de Gemini"
+                            aria-label="Borrar último comentario de Gemini"
+                            className="absolute top-2 right-2 w-6 h-6 rounded-full flex items-center justify-center opacity-70 hover:opacity-100 hover:bg-black/10 transition cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <AutoGrowTurnTextarea
+                      key={turn.id}
+                      value={turn.text}
+                      autoFocus={focusTurnId === turn.id}
+                      ariaLabel="Continuar escribiendo en la charla del diario"
+                      placeholder="Sigue escribiendo tu respuesta aquí..."
+                      style={{
+                        fontFamily: activeNote.fontFamily,
+                        fontSize: `${activeNote.fontSize}px`,
+                        color: isPaperDark && activeNote.textColor === '#4a3933' ? '#f4ecf4' : activeNote.textColor,
+                      }}
+                      onChange={(val) =>
+                        onUpdateNote(activeNote.id, {
+                          journalChat: journalChat.map((t) => (t.id === turn.id ? { ...t, text: val } : t)),
+                        })
+                      }
+                      onKeyDown={(e) => {
+                        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAskGemini();
+                        }
+                      }}
+                    />
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Gemini Modo Charla Bar (clean & cozy inside the sheet bottom) */}
+            {(geminiChatMode || geminiError) && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  backgroundColor: isPaperDark ? 'rgba(54, 42, 74, 0.78)' : 'rgba(246, 238, 255, 0.85)',
+                  borderColor: isPaperDark ? 'rgba(196, 158, 245, 0.35)' : 'rgba(155, 114, 212, 0.32)',
+                }}
+                className="relative z-20 mt-4 rounded-2xl border border-dashed px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={geminiLoading}
+                    onClick={handleAskGemini}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#8c64cc] hover:bg-[#774fb8] disabled:opacity-65 text-white px-3.5 py-1.5 text-xs font-semibold shadow-sm transition cursor-pointer"
+                  >
+                    {geminiLoading ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {geminiLoading ? 'Gemini está leyendo tu hoja...' : 'Responder en la hoja'}
+                    </span>
+                  </button>
+
+                  {hasGeminiReply && (
+                    <button
+                      type="button"
+                      onClick={handleDeleteLastGeminiComment}
+                      className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold hover:bg-black/5 transition cursor-pointer"
+                      style={{ color: isPaperDark ? '#e6c5dc' : '#8f4762' }}
+                    >
+                      <Undo2 className="w-3.5 h-3.5" />
+                      <span>Borrar último</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 text-[11px]" style={{ color: paperInkMuted }}>
+                  <span className="hidden sm:inline">Modo Charla activo · Ctrl+Enter</span>
+                  <button
+                    type="button"
+                    aria-label="Desactivar Modo Charla"
+                    onClick={() => {
+                      setGeminiError('');
+                      onUpdateNote(activeNote.id, { geminiChatMode: false });
+                    }}
+                    className="w-6 h-6 rounded-lg flex items-center justify-center hover:bg-black/10 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {geminiError && (
+                  <p className="w-full text-xs font-medium text-[#c43f60] dark:text-[#ff9eb5] pt-0.5">
+                    {geminiError}
+                  </p>
+                )}
+              </div>
+            )}
 
             {/* Voice Clips Section */}
             {activeNote.voiceClips.length > 0 && (
@@ -1534,78 +1907,110 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
                 <div className="flex flex-wrap items-center gap-2 pt-1 sm:contents">
                   {activeNote.stickers.map((st) => {
                     const isSelected = selectedStickerId === st.id;
+                    const invScale = 1 / Math.max(0.5, st.scale);
                     return (
                       <div
                         key={st.id}
+                        data-testid="placed-sticker"
+                        data-selected={isSelected ? 'true' : 'false'}
                         style={{
                           left: st.x,
                           top: st.y,
                           transform: `rotate(${st.rotation}deg) scale(${st.scale})`,
                         }}
                         onPointerDown={(e) => startItemDrag(e, 'sticker', st.id, st.x, st.y)}
-                        className={`relative sm:absolute z-30 cursor-grab active:cursor-grabbing ${
-                          isSelected ? 'ring-2 ring-dashed ring-[var(--bujo-accent-strong)] rounded-xl p-0.5' : ''
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedStickerId(st.id);
+                        }}
+                        className={`relative sm:absolute cursor-grab active:cursor-grabbing select-none ${
+                          isSelected
+                            ? 'z-50 ring-2 ring-dashed ring-[var(--bujo-accent-strong)] bg-white/25 rounded-xl p-1'
+                            : 'z-30'
                         }`}
                       >
                         <StickerVisual kind={st.kind} label={st.label} src={st.src} bg={st.bg} />
+
                         {isSelected && (
-                          <div
-                            onPointerDown={(e) => e.stopPropagation()}
-                            className="absolute -top-9 left-1/2 -translate-x-1/2 flex items-center gap-1 rounded-xl bg-[var(--bujo-surface-strong)] border border-[var(--bujo-border)] shadow-md px-1.5 py-0.5 text-[var(--bujo-ink)]"
-                          >
-                            <button
-                              type="button"
-                              aria-label="Reducir sticker"
-                              onClick={() =>
-                                onUpdateNote(activeNote.id, {
-                                  stickers: activeNote.stickers.map((x) =>
-                                    x.id === st.id ? { ...x, scale: Math.max(0.5, Number((x.scale - 0.15).toFixed(2))) } : x
-                                  ),
-                                })
-                              }
-                              className="w-5 h-5 flex items-center justify-center hover:bg-[var(--bujo-surface-alt)] rounded cursor-pointer"
-                            >
-                              <ZoomOut className="w-3 h-3" />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label="Agrandar sticker"
-                              onClick={() =>
-                                onUpdateNote(activeNote.id, {
-                                  stickers: activeNote.stickers.map((x) =>
-                                    x.id === st.id ? { ...x, scale: Math.min(2.2, Number((x.scale + 0.15).toFixed(2))) } : x
-                                  ),
-                                })
-                              }
-                              className="w-5 h-5 flex items-center justify-center hover:bg-[var(--bujo-surface-alt)] rounded cursor-pointer"
-                            >
-                              <ZoomIn className="w-3 h-3" />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label="Rotar sticker"
-                              onClick={() =>
-                                onUpdateNote(activeNote.id, {
-                                  stickers: activeNote.stickers.map((x) => (x.id === st.id ? { ...x, rotation: x.rotation + 12 } : x)),
-                                })
-                              }
-                              className="w-5 h-5 flex items-center justify-center hover:bg-[var(--bujo-surface-alt)] rounded cursor-pointer"
-                            >
-                              <RotateCw className="w-3 h-3" />
-                            </button>
+                          <>
+                            {/* Prominent circular top-right Delete (X) button */}
                             <button
                               type="button"
                               aria-label="Eliminar sticker"
-                              onClick={() =>
-                                onUpdateNote(activeNote.id, {
-                                  stickers: activeNote.stickers.filter((x) => x.id !== st.id),
-                                })
-                              }
-                              className="w-5 h-5 flex items-center justify-center text-[#b54762] hover:bg-[#fde8ee] rounded cursor-pointer"
+                              title="Eliminar sticker (Suprimir)"
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onMouseDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                deleteSticker(st.id);
+                              }}
+                              style={{ transform: `scale(${invScale})` }}
+                              className="absolute -top-3 -right-3 z-[70] w-6 h-6 rounded-full bg-[#e05272] hover:bg-[#c83f5e] text-white shadow-md ring-2 ring-white flex items-center justify-center cursor-pointer transition"
                             >
-                              <X className="w-3 h-3" />
+                              <X className="w-3.5 h-3.5 stroke-[2.5]" />
                             </button>
-                          </div>
+
+                            {/* Compact Size & Rotate controls above the sticker */}
+                            <div
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onMouseDown={(e) => e.stopPropagation()}
+                              onClick={(e) => e.stopPropagation()}
+                              style={{ transform: `translateX(-50%) scale(${invScale})` }}
+                              className="absolute -top-12 left-1/2 z-[60] flex items-center gap-1 rounded-xl bg-[var(--bujo-surface-strong)] border border-[var(--bujo-border)] shadow-md px-1.5 py-0.5 text-[var(--bujo-ink)]"
+                            >
+                              <button
+                                type="button"
+                                aria-label="Reducir sticker"
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onMouseDown={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onUpdateNote(activeNote.id, {
+                                    stickers: activeNote.stickers.map((x) =>
+                                      x.id === st.id ? { ...x, scale: Math.max(0.5, Number((x.scale - 0.15).toFixed(2))) } : x
+                                    ),
+                                  });
+                                }}
+                                className="w-6 h-6 flex items-center justify-center hover:bg-[var(--bujo-surface-alt)] rounded cursor-pointer"
+                              >
+                                <ZoomOut className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label="Agrandar sticker"
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onMouseDown={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onUpdateNote(activeNote.id, {
+                                    stickers: activeNote.stickers.map((x) =>
+                                      x.id === st.id ? { ...x, scale: Math.min(2.2, Number((x.scale + 0.15).toFixed(2))) } : x
+                                    ),
+                                  });
+                                }}
+                                className="w-6 h-6 flex items-center justify-center hover:bg-[var(--bujo-surface-alt)] rounded cursor-pointer"
+                              >
+                                <ZoomIn className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label="Rotar sticker"
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onMouseDown={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onUpdateNote(activeNote.id, {
+                                    stickers: activeNote.stickers.map((x) =>
+                                      x.id === st.id ? { ...x, rotation: x.rotation + 12 } : x
+                                    ),
+                                  });
+                                }}
+                                className="w-6 h-6 flex items-center justify-center hover:bg-[var(--bujo-surface-alt)] rounded cursor-pointer"
+                              >
+                                <RotateCw className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </>
                         )}
                       </div>
                     );
@@ -1714,8 +2119,8 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
       </div>
 
       {/* Bottom Editor Toolbar (Clean & Grouped) */}
-      <footer className="fixed bottom-0 inset-x-0 z-50 bg-[var(--bujo-surface)]/95 backdrop-blur-md border-t border-[var(--bujo-border)] px-2 sm:px-6 py-1.5 pb-safe">
-        <div className="max-w-3xl mx-auto flex items-center justify-between gap-1 sm:gap-2">
+      <footer className="fixed bottom-0 inset-x-0 z-50 bg-[var(--bujo-surface)]/95 backdrop-blur-md border-t border-[var(--bujo-border)] px-1.5 sm:px-6 py-1.5 pb-safe">
+        <div className="max-w-3xl mx-auto flex items-center justify-between gap-0.5 sm:gap-2 overflow-x-auto no-scrollbar">
           <button
             type="button"
             onClick={() => {
@@ -1766,12 +2171,30 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
           <button
             type="button"
             onClick={toggleRecording}
-            className={`flex flex-col items-center gap-0.5 px-1.5 sm:px-2.5 py-1 rounded-xl cursor-pointer shrink-0 min-w-[42px] sm:min-w-[54px] ${
+            className={`flex flex-col items-center gap-0.5 px-1 sm:px-2.5 py-1 rounded-xl cursor-pointer shrink-0 min-w-[40px] sm:min-w-[54px] ${
               recording ? 'bg-[#e36580] text-white' : 'hover:bg-[var(--bujo-surface-alt)] text-[var(--bujo-ink)]'
             }`}
           >
             {recording ? <Square className="w-4 h-4" /> : <Mic className="w-4 h-4 text-[#e0718d]" />}
             <span className="text-[10px] font-semibold">{recording ? 'Parar' : 'Voz'}</span>
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={geminiChatMode}
+            title="Activar o desactivar Modo Charla con Gemini en la hoja"
+            onClick={() => {
+              setGeminiError('');
+              onUpdateNote(activeNote.id, { geminiChatMode: !geminiChatMode });
+            }}
+            className={`flex flex-col items-center gap-0.5 px-1.5 sm:px-3 py-1 rounded-xl cursor-pointer shrink-0 min-w-[46px] sm:min-w-[62px] transition ${
+              geminiChatMode
+                ? 'bg-[#8c64cc] text-white shadow-sm'
+                : 'bg-[#efe6fb] dark:bg-[#3a2d4f] text-[#7348b5] dark:text-[#d9bfff] hover:brightness-95'
+            }`}
+          >
+            <Sparkles className="w-4 h-4" />
+            <span className="text-[10px] font-bold">Gemini</span>
           </button>
 
           <button
