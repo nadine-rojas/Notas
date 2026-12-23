@@ -10,8 +10,14 @@ import {
   Trash2,
   Sun,
   Moon,
+  Upload,
+  SpellCheck2,
+  AlertCircle,
+  CheckCircle2,
 } from 'lucide-react';
 import { AppState } from '../types';
+import { createSeedState } from '../utils/seedData';
+import { validateBackupPayload } from '../utils/journalHelpers';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface ProfileViewProps {
@@ -22,10 +28,12 @@ interface ProfileViewProps {
   onUploadAvatar: (dataUrl: string) => void;
   onResetAvatar: () => void;
   onToggleDarkMode: () => void;
+  onToggleSpellCheck: () => void;
   onConfigurePattern: () => void;
   onRequestChangePattern: () => void;
   onRequestRemovePattern: () => void;
   onExportBackup: () => void;
+  onImportBackup: (nextState: AppState) => void;
   onResetApp: () => void;
 }
 
@@ -37,15 +45,41 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onUploadAvatar,
   onResetAvatar,
   onToggleDarkMode,
+  onToggleSpellCheck,
   onConfigurePattern,
   onRequestChangePattern,
   onRequestRemovePattern,
   onExportBackup,
+  onImportBackup,
   onResetApp,
 }) => {
   const [nameInput, setNameInput] = useState(state.settings.userName);
   const [petNameInput, setPetNameInput] = useState(state.settings.petName || 'Yuzu');
   const [savedNotice, setSavedNotice] = useState(false);
+  const [backupNotice, setBackupNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [pendingImport, setPendingImport] = useState<AppState | null>(null);
+
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBackupNotice(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as unknown;
+      const result = validateBackupPayload(parsed, createSeedState());
+      if (!result.valid) {
+        setBackupNotice({ kind: 'error', text: result.error });
+        return;
+      }
+      setPendingImport(result.state);
+    } catch {
+      setBackupNotice({
+        kind: 'error',
+        text: 'No se pudo leer el archivo JSON. Verifica que sea un respaldo válido.',
+      });
+    }
+  };
 
   const handleSaveName = (e: React.FormEvent) => {
     e.preventDefault();
@@ -71,7 +105,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   };
 
   return (
-    <div className="w-full max-w-3xl mx-auto px-4 sm:px-6 pt-6 pb-28 md:pb-12 space-y-6">
+    <div className="w-full max-w-3xl mx-auto px-4 sm:px-6 pt-6 pb-28 md:pb-28 space-y-6">
       <div>
         <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[var(--bujo-ink)]">
           Perfil y Ajustes
@@ -223,6 +257,43 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </button>
       </div>
 
+      {/* Spellcheck Optional Toggle */}
+      <div className="rounded-3xl bg-[var(--bujo-surface)] border border-[var(--bujo-border)] p-6 shadow-sm flex items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <div className="w-10 h-10 rounded-2xl bg-[var(--bujo-accent-soft)] text-[var(--bujo-accent-strong)] flex items-center justify-center shrink-0">
+            <SpellCheck2 className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="font-display text-lg font-semibold text-[var(--bujo-ink)]">
+              Corrector ortográfico
+            </h2>
+            <p className="text-sm text-[var(--bujo-ink-muted)] mt-0.5">
+              {state.settings.spellCheckEnabled
+                ? 'Activado: el navegador puede subrayar palabras en rojo.'
+                : 'Desactivado por defecto para escribir con calma sin líneas rojas.'}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={Boolean(state.settings.spellCheckEnabled)}
+          aria-label="Corrector ortográfico"
+          onClick={onToggleSpellCheck}
+          className={`relative w-12 h-7 rounded-full border transition shrink-0 cursor-pointer ${
+            state.settings.spellCheckEnabled
+              ? 'bg-[var(--bujo-accent)] border-[var(--bujo-accent-strong)]'
+              : 'bg-[var(--bujo-surface-alt)] border-[var(--bujo-border)]'
+          }`}
+        >
+          <span
+            className={`block w-5 h-5 rounded-full bg-white shadow-sm transition-transform absolute top-0.5 ${
+              state.settings.spellCheckEnabled ? 'translate-x-6' : 'translate-x-0.5'
+            }`}
+          />
+        </button>
+      </div>
+
       {/* Security Pattern Lock */}
       <div className="rounded-3xl bg-[var(--bujo-surface)] border border-[var(--bujo-border)] p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-start gap-3">
@@ -270,29 +341,62 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
       </div>
 
-      {/* PWA Install & Local Backup */}
-      <div className="rounded-3xl bg-[var(--bujo-surface)] border border-[var(--bujo-border)] p-6 shadow-sm space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h2 className="font-display text-lg font-semibold text-[var(--bujo-ink)]">
-              Aplicación instalable (PWA Offline)
-            </h2>
-            <p className="text-sm text-[var(--bujo-ink-muted)] mt-0.5">
-              Descarga Momo Bujo en tu celular o computadora para abrirla sin internet.
-            </p>
-          </div>
-          <PWAInstallButton />
+      {/* Visible Local Backup Card (Export & Import .json) */}
+      <div className="rounded-3xl bg-[var(--bujo-surface)] border border-[var(--bujo-border)] p-6 shadow-sm space-y-4">
+        <div>
+          <h2 className="font-display text-lg font-semibold text-[var(--bujo-ink)]">
+            Copia de seguridad local
+          </h2>
+          <p className="text-sm text-[var(--bujo-ink-muted)] mt-0.5">
+            Descarga o restaura un archivo <span className="font-semibold">.json</span> con todos tus cuadernos, notas, mascota, compras, racha y ajustes.
+          </p>
         </div>
 
-        <div className="pt-4 border-t border-[var(--bujo-border)] flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
-            onClick={onExportBackup}
-            className="inline-flex items-center gap-2 rounded-2xl bg-[var(--bujo-surface-alt)] border border-[var(--bujo-border)] px-4 py-2.5 text-sm font-semibold text-[var(--bujo-ink)] hover:opacity-90 cursor-pointer"
+            onClick={() => {
+              onExportBackup();
+              setBackupNotice({ kind: 'success', text: 'Respaldo exportado en tu dispositivo.' });
+            }}
+            className="inline-flex items-center gap-2 rounded-2xl bg-[var(--bujo-accent)] text-[#2a1b22] px-4 py-2.5 text-sm font-semibold hover:opacity-90 cursor-pointer min-h-[44px]"
           >
             <Download className="w-4 h-4" />
-            Exportar copia JSON
+            Exportar respaldo (.json)
           </button>
+
+          <label className="inline-flex items-center gap-2 rounded-2xl bg-[var(--bujo-surface-alt)] border border-[var(--bujo-border)] px-4 py-2.5 text-sm font-semibold text-[var(--bujo-ink)] hover:bg-[var(--bujo-accent-soft)] transition cursor-pointer min-h-[44px]">
+            <Upload className="w-4 h-4" />
+            <span>Importar respaldo (.json)</span>
+            <input
+              type="file"
+              accept=".json,application/json"
+              aria-label="Importar respaldo JSON"
+              onChange={handleImportFile}
+              className="hidden"
+            />
+          </label>
+        </div>
+
+        {backupNotice && (
+          <div
+            role="status"
+            className={`flex items-start gap-2 rounded-2xl px-3.5 py-2.5 text-xs font-medium ${
+              backupNotice.kind === 'success'
+                ? 'bg-[#e6f6e8] dark:bg-[#243d2b] text-[#2c6638] dark:text-[#a8e3b4]'
+                : 'bg-[#fce8ed] dark:bg-[#432632] text-[#b33c5a] dark:text-[#ffa8bd]'
+            }`}
+          >
+            {backupNotice.kind === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            )}
+            <span>{backupNotice.text}</span>
+          </div>
+        )}
+
+        <div className="pt-3 border-t border-[var(--bujo-border)]">
           <button
             type="button"
             onClick={() => {
@@ -300,13 +404,72 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 onResetApp();
               }
             }}
-            className="inline-flex items-center gap-2 rounded-2xl px-4 py-2.5 text-sm font-medium text-[#c95370] dark:text-[#ff8aa3] hover:bg-[var(--bujo-accent-soft)] cursor-pointer"
+            className="inline-flex items-center gap-2 rounded-2xl px-3.5 py-2 text-xs font-medium text-[#c95370] dark:text-[#ff8aa3] hover:bg-[var(--bujo-accent-soft)] cursor-pointer"
           >
-            <RotateCcw className="w-4 h-4" />
+            <RotateCcw className="w-3.5 h-3.5" />
             Limpiar todos los datos
           </button>
         </div>
       </div>
+
+      {/* PWA Install Card */}
+      <div className="rounded-3xl bg-[var(--bujo-surface)] border border-[var(--bujo-border)] p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 className="font-display text-lg font-semibold text-[var(--bujo-ink)]">
+            Aplicación instalable (PWA Offline)
+          </h2>
+          <p className="text-sm text-[var(--bujo-ink-muted)] mt-0.5">
+            Descarga Momo Bujo en tu celular o computadora para abrirla sin internet.
+          </p>
+        </div>
+        <PWAInstallButton />
+      </div>
+
+      {/* In-app Import Confirmation Dialog */}
+      {pendingImport && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-import-title"
+          className="fixed inset-0 z-[100] bg-black/45 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-sm rounded-3xl bg-[var(--bujo-surface)] border border-[var(--bujo-border)] p-6 shadow-2xl space-y-4">
+            <h3 id="confirm-import-title" className="font-display text-lg font-semibold text-[var(--bujo-ink)]">
+              ¿Restaurar este respaldo?
+            </h3>
+            <p className="text-xs sm:text-sm text-[var(--bujo-ink-muted)] leading-relaxed">
+              Esto reemplazará los datos actuales en este dispositivo por:
+            </p>
+            <ul className="rounded-2xl bg-[var(--bujo-surface-alt)] p-3.5 text-xs font-semibold text-[var(--bujo-ink)] space-y-1 tabular-nums">
+              <li>{pendingImport.notebooks.length} cuadernos · {pendingImport.notes.length} notas</li>
+              <li>{pendingImport.settings.gems} gemas · {pendingImport.settings.streakDays} días de racha</li>
+              <li>{(pendingImport.settings.ownedPetItems ?? []).length} accesorios de {pendingImport.settings.petName || 'Yuzu'}</li>
+            </ul>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPendingImport(null)}
+                className="rounded-xl px-4 py-2 text-xs font-semibold text-[var(--bujo-ink-muted)] hover:bg-[var(--bujo-surface-alt)] cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onImportBackup(pendingImport);
+                  setNameInput(pendingImport.settings.userName);
+                  setPetNameInput(pendingImport.settings.petName || 'Yuzu');
+                  setPendingImport(null);
+                  setBackupNotice({ kind: 'success', text: '¡Respaldo restaurado correctamente!' });
+                }}
+                className="rounded-xl px-4 py-2 text-xs font-bold bg-[var(--bujo-accent)] text-[#2a1b22] hover:opacity-90 cursor-pointer"
+              >
+                Restaurar ahora
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

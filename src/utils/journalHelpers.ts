@@ -1,4 +1,4 @@
-import type { JournalNote, Notebook } from '../types';
+import type { AppState, JournalNote, MoodId, Notebook } from '../types';
 
 /**
  * Deterministic non-cryptographic digest for local 3x3 pattern sequences
@@ -155,5 +155,156 @@ export function computeAutoScrollDelta(
     return Math.max(3, Math.round(ratio * maxSpeed));
   }
   return 0;
+}
+
+/**
+ * Extracts a 0-based month index (0 = ENE .. 11 = DIC) from an ISO YYYY-MM-DD date
+ * without timezone drift. Returns null if malformed.
+ */
+export function getMonthIndexFromIso(isoDate: string): number | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate.trim());
+  if (!match) return null;
+  const month = Number(match[2]);
+  if (!Number.isInteger(month) || month < 1 || month > 12) return null;
+  return month - 1;
+}
+
+/**
+ * Updates the month of an ISO date string (YYYY-MM-DD) while clamping the day
+ * to the maximum days in the target month (e.g. Jan 31 -> Feb 28).
+ */
+export function applyMonthToIsoDate(isoDate: string, targetMonthIndex: number): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate.trim());
+  if (!match || targetMonthIndex < 0 || targetMonthIndex > 11) return isoDate;
+  const year = Number(match[1]);
+  const day = Number(match[3]);
+  const maxDay = new Date(year, targetMonthIndex + 1, 0).getDate();
+  const safeDay = Math.min(Math.max(1, day), maxDay);
+  return `${year}-${String(targetMonthIndex + 1).padStart(2, '0')}-${String(safeDay).padStart(2, '0')}`;
+}
+
+const KNOWN_MOODS: MoodId[] = ['happy', 'excited', 'calm', 'tired', 'sad', 'stressed'];
+
+/**
+ * Computes monthly mood statistics for the visible calendar month, matching
+ * the exact day priority used by the calendar flowers (dailyMoods first, then note mood).
+ */
+export function computeMonthlyMoodSummary(
+  year: number,
+  month: number,
+  dailyMoods: Record<string, MoodId | string>,
+  notes: JournalNote[]
+): { totalDays: number; counts: { mood: MoodId; count: number }[] } {
+  const prefix = `${year}-${String(month + 1).padStart(2, '0')}-`;
+  const notesByDate: Record<string, JournalNote[]> = {};
+  for (const n of notes) {
+    if (n.date && n.date.startsWith(prefix)) {
+      if (!notesByDate[n.date]) notesByDate[n.date] = [];
+      notesByDate[n.date].push(n);
+    }
+  }
+
+  const allDates = new Set<string>();
+  for (const iso of Object.keys(dailyMoods)) {
+    if (iso.startsWith(prefix)) allDates.add(iso);
+  }
+  for (const iso of Object.keys(notesByDate)) {
+    allDates.add(iso);
+  }
+
+  const tallies = new Map<MoodId, number>();
+  for (const iso of allDates) {
+    const rawMood = dailyMoods[iso] ?? notesByDate[iso]?.[0]?.mood;
+    const normalized = rawMood === 'sleepy' ? 'tired' : rawMood;
+    if (normalized && KNOWN_MOODS.includes(normalized as MoodId)) {
+      const m = normalized as MoodId;
+      tallies.set(m, (tallies.get(m) ?? 0) + 1);
+    }
+  }
+
+  const counts = KNOWN_MOODS
+    .filter((m) => (tallies.get(m) ?? 0) > 0)
+    .map((m) => ({ mood: m, count: tallies.get(m) ?? 0 }))
+    .sort((a, b) => b.count - a.count);
+
+  const totalDays = counts.reduce((sum, item) => sum + item.count, 0);
+  return { totalDays, counts };
+}
+
+/**
+ * Validates and normalizes an imported JSON backup file against the app schema.
+ */
+export function validateBackupPayload(
+  raw: unknown,
+  fallbackState: AppState
+): { valid: true; state: AppState } | { valid: false; error: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { valid: false, error: 'El archivo no contiene un respaldo JSON válido de Momo Bujo.' };
+  }
+  const obj = raw as Record<string, unknown>;
+  if (!Array.isArray(obj.notebooks) || !Array.isArray(obj.notes)) {
+    return {
+      valid: false,
+      error: 'Faltan las listas de cuadernos o notas. Asegúrate de elegir un respaldo exportado desde Momo Bujo.',
+    };
+  }
+  if (!obj.settings || typeof obj.settings !== 'object' || Array.isArray(obj.settings)) {
+    return {
+      valid: false,
+      error: 'El archivo no incluye la configuración del usuario válida.',
+    };
+  }
+
+  const incomingSettings = obj.settings as Partial<AppState['settings']>;
+  const safeArray = <T>(val: unknown, fallback: T[]): T[] => (Array.isArray(val) ? (val as T[]) : fallback);
+
+  const merged: AppState = {
+    notebooks: safeArray(obj.notebooks, []),
+    notes: safeArray(obj.notes, []),
+    stickyNotes: safeArray(obj.stickyNotes, fallbackState.stickyNotes),
+    resources: safeArray(obj.resources, fallbackState.resources),
+    customTemplates: safeArray(obj.customTemplates, fallbackState.customTemplates),
+    quickLists: safeArray(obj.quickLists, fallbackState.quickLists),
+    customFonts: safeArray(obj.customFonts, fallbackState.customFonts),
+    customStickerIds: safeArray(obj.customStickerIds, fallbackState.customStickerIds),
+    savedPhotos: safeArray(obj.savedPhotos, fallbackState.savedPhotos),
+    settings: {
+      ...fallbackState.settings,
+      ...incomingSettings,
+      dailyMoods:
+        incomingSettings.dailyMoods && typeof incomingSettings.dailyMoods === 'object' && !Array.isArray(incomingSettings.dailyMoods)
+          ? incomingSettings.dailyMoods
+          : fallbackState.settings.dailyMoods,
+      unlockedThemes: safeArray(incomingSettings.unlockedThemes, fallbackState.settings.unlockedThemes),
+      ownedPetItems: safeArray(incomingSettings.ownedPetItems, fallbackState.settings.ownedPetItems ?? []),
+      gems: Number.isFinite(Number(incomingSettings.gems)) ? Math.max(0, Math.floor(Number(incomingSettings.gems))) : 0,
+      streakDays: Number.isFinite(Number(incomingSettings.streakDays))
+        ? Math.max(0, Math.floor(Number(incomingSettings.streakDays)))
+        : 0,
+      spellCheckEnabled: Boolean(incomingSettings.spellCheckEnabled),
+    },
+  };
+
+  return { valid: true, state: merged };
+}
+
+/**
+ * Clamps a draggable floating bubble/button safely inside the current viewport.
+ */
+export function clampFloatingWidgetPos(
+  x: number,
+  y: number,
+  itemW: number,
+  itemH: number,
+  viewportW: number,
+  viewportH: number,
+  margin = 12
+): { x: number; y: number } {
+  const maxX = Math.max(margin, viewportW - itemW - margin);
+  const maxY = Math.max(margin, viewportH - itemH - margin);
+  return {
+    x: Math.round(Math.max(margin, Math.min(maxX, x))),
+    y: Math.round(Math.max(margin, Math.min(maxY, y))),
+  };
 }
 

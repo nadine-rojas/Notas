@@ -21,6 +21,7 @@ import {
   Music,
 } from 'lucide-react';
 import { AppState, MoodId, Notebook } from '../types';
+import { PetShopCategory } from '../data/petShop';
 import { COVER_PRESETS, MOOD_OPTIONS, normalizeMoodId } from '../data/stickers';
 import {
   countNotesInNotebook,
@@ -61,6 +62,8 @@ interface HomeShelfViewProps {
   onCreateQuickNote: () => void;
   onSelectDailyMood: (mood: MoodId) => void;
   onRenamePet: (name: string) => void;
+  onToggleEquipPetItem: (category: PetShopCategory, itemId: string) => void;
+  onOpenStore: () => void;
 }
 
 export const HomeShelfView: React.FC<HomeShelfViewProps> = ({
@@ -83,6 +86,8 @@ export const HomeShelfView: React.FC<HomeShelfViewProps> = ({
   onCreateQuickNote,
   onSelectDailyMood,
   onRenamePet,
+  onToggleEquipPetItem,
+  onOpenStore,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [onlyPinned, setOnlyPinned] = useState(false);
@@ -222,7 +227,7 @@ export const HomeShelfView: React.FC<HomeShelfViewProps> = ({
   const todayMood = normalizeMoodId(state.settings.dailyMoods?.[todayIso]) ?? 'happy';
 
   return (
-    <div className="w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-5 sm:pt-7 pb-28 md:pb-14">
+    <div className="w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-5 sm:pt-7 pb-28 md:pb-28">
       {/* Clean Essential Header */}
       <header className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-3.5 min-w-0">
@@ -346,8 +351,15 @@ export const HomeShelfView: React.FC<HomeShelfViewProps> = ({
         petName={state.settings.petName || 'Yuzu'}
         currentMood={todayMood}
         darkMode={Boolean(state.settings.darkMode)}
+        ownedPetItems={state.settings.ownedPetItems ?? []}
+        equippedHat={state.settings.equippedHat ?? null}
+        equippedGlasses={state.settings.equippedGlasses ?? null}
+        equippedPlant={state.settings.equippedPlant ?? null}
+        equippedWindow={state.settings.equippedWindow ?? null}
         onSelectMood={onSelectDailyMood}
         onRenamePet={onRenamePet}
+        onToggleEquip={onToggleEquipPetItem}
+        onOpenStore={onOpenStore}
       />
 
       {/* Section: Mis Cuadernos */}

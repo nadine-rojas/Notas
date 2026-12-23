@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Home, Calendar, Plus, Palette, User, Sun, Moon } from 'lucide-react';
 import { AppState, AppView, JournalNote, MoodId, Notebook, StickyNote, ThemeId } from './types';
+import { PetShopCategory } from './data/petShop';
 import { APP_THEMES, DEFAULT_AVATAR } from './data/stickers';
 import { createSeedState, loadPersistedState, savePersistedState } from './utils/seedData';
 import { calculateStreakUpdate, getTodayIso } from './utils/journalHelpers';
@@ -125,6 +126,46 @@ export default function App() {
       ...prev,
       settings: { ...prev.settings, darkMode: !prev.settings.darkMode },
     }));
+  };
+
+  const toggleSpellCheck = () => {
+    setState((prev) => ({
+      ...prev,
+      settings: { ...prev.settings, spellCheckEnabled: !prev.settings.spellCheckEnabled },
+    }));
+  };
+
+  const handleToggleEquipPetItem = (category: PetShopCategory, itemId: string) => {
+    setState((prev) => {
+      const s = prev.settings;
+      if (category === 'hat') {
+        return { ...prev, settings: { ...s, equippedHat: s.equippedHat === itemId ? null : itemId } };
+      }
+      if (category === 'glasses') {
+        return { ...prev, settings: { ...s, equippedGlasses: s.equippedGlasses === itemId ? null : itemId } };
+      }
+      if (category === 'plant') {
+        return { ...prev, settings: { ...s, equippedPlant: s.equippedPlant === itemId ? null : itemId } };
+      }
+      return { ...prev, settings: { ...s, equippedWindow: s.equippedWindow === itemId ? null : itemId } };
+    });
+  };
+
+  const handleBuyPetItem = (itemId: string, cost: number, category: PetShopCategory) => {
+    setState((prev) => {
+      const owned = prev.settings.ownedPetItems ?? [];
+      if (owned.includes(itemId) || prev.settings.gems < cost) return prev;
+      const nextSettings = {
+        ...prev.settings,
+        gems: prev.settings.gems - cost,
+        ownedPetItems: [...owned, itemId],
+      };
+      if (category === 'hat') nextSettings.equippedHat = itemId;
+      if (category === 'glasses') nextSettings.equippedGlasses = itemId;
+      if (category === 'plant') nextSettings.equippedPlant = itemId;
+      if (category === 'window') nextSettings.equippedWindow = itemId;
+      return { ...prev, settings: nextSettings };
+    });
   };
 
   const handleUploadAvatar = async (dataUrl: string) => {
@@ -499,6 +540,8 @@ export default function App() {
                 settings: { ...prev.settings, petName: name },
               }))
             }
+            onToggleEquipPetItem={handleToggleEquipPetItem}
+            onOpenStore={() => setView('themes')}
           />
         )}
 
@@ -565,6 +608,8 @@ export default function App() {
             notes={state.notes}
             dailyMoods={state.settings.dailyMoods ?? {}}
             darkMode={Boolean(state.settings.darkMode)}
+            hatId={state.settings.equippedHat ?? null}
+            glassesId={state.settings.equippedGlasses ?? null}
             onToggleDarkMode={toggleDarkMode}
             onSetDailyMood={(isoDate: string, mood: MoodId) =>
               setState((prev) => ({
@@ -585,6 +630,13 @@ export default function App() {
             currentTheme={state.settings.theme}
             unlockedThemes={state.settings.unlockedThemes}
             gems={state.settings.gems}
+            petName={state.settings.petName || 'Yuzu'}
+            darkMode={Boolean(state.settings.darkMode)}
+            ownedPetItems={state.settings.ownedPetItems ?? []}
+            equippedHat={state.settings.equippedHat ?? null}
+            equippedGlasses={state.settings.equippedGlasses ?? null}
+            equippedPlant={state.settings.equippedPlant ?? null}
+            equippedWindow={state.settings.equippedWindow ?? null}
             onSelectTheme={(theme: ThemeId) =>
               setState((prev) => ({ ...prev, settings: { ...prev.settings, theme } }))
             }
@@ -602,6 +654,8 @@ export default function App() {
                 },
               }));
             }}
+            onBuyPetItem={handleBuyPetItem}
+            onToggleEquipPetItem={handleToggleEquipPetItem}
           />
         )}
 
@@ -618,10 +672,16 @@ export default function App() {
             onUploadAvatar={handleUploadAvatar}
             onResetAvatar={handleResetAvatar}
             onToggleDarkMode={toggleDarkMode}
+            onToggleSpellCheck={toggleSpellCheck}
             onConfigurePattern={() => setPatternModal({ mode: 'setup', title: 'Configurar patrón secreto' })}
             onRequestChangePattern={() => setPatternModal({ mode: 'change', title: 'Cambiar patrón secreto' })}
             onRequestRemovePattern={() => setPatternModal({ mode: 'remove', title: 'Quitar patrón secreto' })}
             onExportBackup={exportBackup}
+            onImportBackup={(nextState: AppState) => {
+              setState(nextState);
+              setUnlockedIds(new Set());
+              setActiveNoteId(null);
+            }}
             onResetApp={() => {
               const seed = createSeedState();
               setState(seed);

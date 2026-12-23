@@ -3,7 +3,6 @@ import {
   Music,
   X,
   Minimize2,
-  Maximize2,
   ExternalLink,
   Play,
   Pause,
@@ -16,9 +15,11 @@ import {
   Trash2,
   Loader2,
   ListMusic,
+  Repeat,
+  Repeat1,
 } from 'lucide-react';
 import type { SavedMusicRecord } from '../types';
-import { sanitizeExternalUrl } from '../utils/journalHelpers';
+import { clampFloatingWidgetPos, sanitizeExternalUrl } from '../utils/journalHelpers';
 import {
   deleteMusicTrack,
   getAllMusicTracks,
@@ -108,14 +109,110 @@ export const FloatingMusicPlayer: React.FC<FloatingMusicPlayerProps> = ({
   const [libraryError, setLibraryError] = useState('');
   const [currentTrackId, setCurrentTrackId] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
+  const [repeatOne, setRepeatOne] = useState(false);
   const [volume, setVolume] = useState(0.75);
   const [progress, setProgress] = useState({ current: 0, duration: 0 });
+  const [bubblePos, setBubblePos] = useState<{ x: number; y: number }>(() => {
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
+    const fallback = clampFloatingWidgetPos(vw - 68, vh - 148, 52, 52, vw, vh, 12);
+    if (typeof window === 'undefined') return fallback;
+    try {
+      const saved = window.localStorage.getItem('momo_bujo_music_bubble_pos_v1');
+      if (!saved) return fallback;
+      const parsed = JSON.parse(saved) as { x?: number; y?: number };
+      if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
+        return clampFloatingWidgetPos(parsed.x, parsed.y, 52, 52, vw, vh, 12);
+      }
+    } catch {
+      // Ignore malformed position
+    }
+    return fallback;
+  });
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const objectUrlsRef = useRef<Map<string, string>>(new Map());
   const loadedTrackIdRef = useRef<string | null>(null);
   const wantPlayRef = useRef(false);
   const isSwitchingTrackRef = useRef(false);
+  const bubbleDragRef = useRef<{
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    moved: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.loop = repeatOne;
+    }
+  }, [repeatOne]);
+
+  useEffect(() => {
+    const onResize = () => {
+      setBubblePos((prev) =>
+        clampFloatingWidgetPos(prev.x, prev.y, 52, 52, window.innerWidth, window.innerHeight, 12)
+      );
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const startBubbleDrag = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    bubbleDragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: bubblePos.x,
+      origY: bubblePos.y,
+      moved: false,
+    };
+
+    const handleMove = (ev: PointerEvent) => {
+      const d = bubbleDragRef.current;
+      if (!d) return;
+      const dx = ev.clientX - d.startX;
+      const dy = ev.clientY - d.startY;
+      if (Math.hypot(dx, dy) > 5) d.moved = true;
+      if (!d.moved) return;
+      const next = clampFloatingWidgetPos(
+        d.origX + dx,
+        d.origY + dy,
+        52,
+        52,
+        window.innerWidth,
+        window.innerHeight,
+        12
+      );
+      setBubblePos(next);
+    };
+
+    const handleUp = () => {
+      const d = bubbleDragRef.current;
+      bubbleDragRef.current = null;
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleUp);
+      if (d && !d.moved) {
+        if (minimized) setMinimized(false);
+        if (!open) onReopen?.();
+      } else if (d && d.moved) {
+        setBubblePos((latest) => {
+          try {
+            window.localStorage.setItem('momo_bujo_music_bubble_pos_v1', JSON.stringify(latest));
+          } catch {
+            // Ignore storage errors
+          }
+          return latest;
+        });
+      }
+    };
+
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleUp);
+  };
 
   const getTrackObjectUrl = useCallback((track: SavedMusicRecord | undefined): string | undefined => {
     if (!track) return undefined;
@@ -372,7 +469,7 @@ export const FloatingMusicPlayer: React.FC<FloatingMusicPlayerProps> = ({
   };
 
   const safeEmbedUrl = sanitizeExternalUrl(musicUrl);
-  const showFloatingMiniBar = !open && playing && Boolean(currentTrack);
+  const showBubble = (open && minimized) || (!open && playing && Boolean(currentTrack));
 
   return (
     <>
@@ -380,6 +477,7 @@ export const FloatingMusicPlayer: React.FC<FloatingMusicPlayerProps> = ({
       <audio
         ref={audioRef}
         preload="metadata"
+        loop={repeatOne}
         onLoadedMetadata={(e) => {
           const realDuration = e.currentTarget.duration;
           if (!currentTrack || !Number.isFinite(realDuration) || realDuration <= 0) return;
@@ -405,63 +503,63 @@ export const FloatingMusicPlayer: React.FC<FloatingMusicPlayerProps> = ({
           }
         }}
         onEnded={() => {
+          if (repeatOne) {
+            const el = audioRef.current;
+            if (el) {
+              el.currentTime = 0;
+              el.play().catch(() => {});
+            }
+            return;
+          }
           if (tracks.length === 0) return;
           skipTrack('next');
         }}
       />
 
-      {/* Discreet background playback pill when panel is closed while music is playing */}
-      {showFloatingMiniBar && currentTrack && (
-        <div
-          data-testid="music-background-pill"
-          className="fixed right-3 sm:right-5 bottom-20 z-[85] flex items-center gap-2 rounded-2xl bg-[var(--bujo-surface)] border border-[var(--bujo-border)] shadow-xl pl-3 pr-2 py-2 max-w-[min(320px,calc(100vw-24px))]"
+      {/* Draggable circular floating music button (collapsed or playing in background) */}
+      {showBubble && (
+        <button
+          type="button"
+          data-testid="music-floating-bubble"
+          onPointerDown={startBubbleDrag}
+          aria-label={currentTrack ? `Abrir reproductor: ${currentTrack.name}` : 'Abrir reproductor de música'}
+          title={
+            currentTrack
+              ? `${currentTrack.name} · Toca para abrir o arrastra para mover`
+              : 'Música · Toca para abrir o arrastra para mover'
+          }
+          style={{ left: bubblePos.x, top: bubblePos.y }}
+          className={`fixed z-[88] w-[52px] h-[52px] rounded-full border-2 shadow-xl flex items-center justify-center cursor-grab active:cursor-grabbing touch-none select-none transition-shadow hover:shadow-2xl ${
+            playing
+              ? 'bg-[var(--bujo-accent)] border-white/85 text-[#2a1b22]'
+              : 'bg-[var(--bujo-surface)] border-[var(--bujo-border)] text-[var(--bujo-accent-strong)]'
+          }`}
         >
-          <span className="text-[var(--bujo-accent-strong)] shrink-0">
-            <EqualizerBars active={playing} />
+          <span
+            className={playing ? 'animate-spin flex items-center justify-center' : 'flex items-center justify-center'}
+            style={{ animationDuration: '4.5s' }}
+          >
+            <Music className="w-5 h-5" />
           </span>
-          <button
-            type="button"
-            onClick={() => onReopen?.()}
-            className="min-w-0 flex-1 text-left text-xs font-bold text-[var(--bujo-ink)] truncate cursor-pointer"
-            title="Abrir biblioteca musical"
-          >
-            {currentTrack.name}
-          </button>
-          <button
-            type="button"
-            aria-label={playing ? 'Pausar música en segundo plano' : 'Reproducir música en segundo plano'}
-            onClick={toggleCurrentPlay}
-            className="w-7 h-7 rounded-lg bg-[var(--bujo-accent)] text-[#2a1b22] flex items-center justify-center shrink-0 cursor-pointer"
-          >
-            {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
-          </button>
-          <button
-            type="button"
-            aria-label="Siguiente canción"
-            onClick={() => skipTrack('next')}
-            className="w-7 h-7 rounded-lg text-[var(--bujo-ink-muted)] hover:bg-[var(--bujo-surface-alt)] flex items-center justify-center shrink-0 cursor-pointer"
-          >
-            <SkipForward className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            aria-label="Abrir reproductor de música"
-            onClick={() => onReopen?.()}
-            className="w-7 h-7 rounded-lg text-[var(--bujo-ink-muted)] hover:bg-[var(--bujo-surface-alt)] flex items-center justify-center shrink-0 cursor-pointer"
-          >
-            <Maximize2 className="w-3.5 h-3.5" />
-          </button>
-        </div>
+          {repeatOne && (
+            <span
+              aria-hidden="true"
+              className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-[var(--bujo-surface-strong)] border border-[var(--bujo-accent-strong)] text-[9px] font-bold text-[var(--bujo-accent-strong)] flex items-center justify-center"
+            >
+              1
+            </span>
+          )}
+        </button>
       )}
 
-      {/* Main collapsible floating panel */}
+      {/* Main collapsible floating panel (kept mounted when collapsed while iframe has URL) */}
       {open && (
         <div
-          className={`fixed right-3 sm:right-5 z-[85] transition-all ${
+          className={
             minimized
-              ? 'bottom-20 w-[min(320px,calc(100vw-24px))]'
-              : 'bottom-20 w-[min(392px,calc(100vw-24px))]'
-          }`}
+              ? 'hidden'
+              : 'fixed right-3 sm:right-5 bottom-20 z-[85] w-[min(392px,calc(100vw-24px))] transition-all'
+          }
         >
           <div className="rounded-3xl bg-[var(--bujo-surface)] border border-[var(--bujo-border)] shadow-2xl overflow-hidden">
             {/* Top bar */}
@@ -471,33 +569,19 @@ export const FloatingMusicPlayer: React.FC<FloatingMusicPlayerProps> = ({
                   {playing && currentTrack ? <EqualizerBars active /> : <Music className="w-4 h-4" />}
                 </span>
                 <span className="font-display text-xs font-bold text-[var(--bujo-ink)] truncate">
-                  {minimized && currentTrack
-                    ? currentTrack.name
-                    : minimized && safeEmbedUrl
-                      ? 'Música web activa'
-                      : 'Música & Biblioteca'}
+                  Música & Biblioteca
                 </span>
               </div>
 
               <div className="flex items-center gap-1 shrink-0">
-                {minimized && currentTrack && (
-                  <button
-                    type="button"
-                    aria-label={playing ? 'Pausar música' : 'Reproducir música'}
-                    onClick={toggleCurrentPlay}
-                    className="w-7 h-7 rounded-lg bg-[var(--bujo-accent)] text-[#2a1b22] flex items-center justify-center cursor-pointer"
-                  >
-                    {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
-                  </button>
-                )}
                 <button
                   type="button"
-                  aria-label={minimized ? 'Expandir reproductor' : 'Minimizar reproductor'}
-                  title={minimized ? 'Expandir' : 'Minimizar'}
-                  onClick={() => setMinimized((m) => !m)}
+                  aria-label="Colapsar en botón flotante"
+                  title="Colapsar en botón circular"
+                  onClick={() => setMinimized(true)}
                   className="w-7 h-7 rounded-lg flex items-center justify-center text-[var(--bujo-ink-muted)] hover:bg-[var(--bujo-surface)] cursor-pointer"
                 >
-                  {minimized ? <Maximize2 className="w-3.5 h-3.5" /> : <Minimize2 className="w-3.5 h-3.5" />}
+                  <Minimize2 className="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
@@ -512,7 +596,7 @@ export const FloatingMusicPlayer: React.FC<FloatingMusicPlayerProps> = ({
             </div>
 
             {/* Body (kept mounted when minimized so web iframe stays alive) */}
-            <div className={minimized ? 'h-0 overflow-hidden opacity-0 pointer-events-none' : 'p-3.5 space-y-3 max-h-[min(70vh,540px)] overflow-y-auto'}>
+            <div className="p-3.5 space-y-3 max-h-[min(70vh,540px)] overflow-y-auto">
               {/* Tabs */}
               <div role="tablist" aria-label="Modos de música" className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[var(--bujo-surface-alt)]">
                 <button
@@ -631,7 +715,7 @@ export const FloatingMusicPlayer: React.FC<FloatingMusicPlayerProps> = ({
 
                       {/* Transport & Volume */}
                       <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1">
                           <button
                             type="button"
                             aria-label="Canción anterior"
@@ -656,9 +740,23 @@ export const FloatingMusicPlayer: React.FC<FloatingMusicPlayerProps> = ({
                           >
                             <SkipForward className="w-3.5 h-3.5" />
                           </button>
+                          <button
+                            type="button"
+                            aria-pressed={repeatOne}
+                            aria-label={repeatOne ? 'Desactivar repetir esta canción' : 'Repetir esta canción en bucle'}
+                            title={repeatOne ? 'Repitiendo esta canción (clic para volver a normal)' : 'Repetir esta canción en bucle'}
+                            onClick={() => setRepeatOne((prev) => !prev)}
+                            className={`w-8 h-8 rounded-xl flex items-center justify-center transition cursor-pointer ${
+                              repeatOne
+                                ? 'bg-[var(--bujo-accent)] text-[#2a1b22] shadow-sm ring-1 ring-[var(--bujo-accent-strong)]'
+                                : 'bg-[var(--bujo-surface)] text-[var(--bujo-ink-muted)] hover:bg-[var(--bujo-accent-soft)] hover:text-[var(--bujo-ink)]'
+                            }`}
+                          >
+                            {repeatOne ? <Repeat1 className="w-3.5 h-3.5" /> : <Repeat className="w-3.5 h-3.5" />}
+                          </button>
                         </div>
 
-                        <div className="flex items-center gap-1.5 flex-1 max-w-[116px]">
+                        <div className="flex items-center gap-1.5 flex-1 max-w-[104px]">
                           <Volume2 className="w-3.5 h-3.5 text-[var(--bujo-ink-muted)] shrink-0" />
                           <input
                             type="range"

@@ -11,8 +11,13 @@ import {
   countNotesInNotebook,
   clampSheetPosition,
   computeAutoScrollDelta,
+  getMonthIndexFromIso,
+  applyMonthToIsoDate,
+  computeMonthlyMoodSummary,
+  validateBackupPayload,
+  clampFloatingWidgetPos,
 } from './journalHelpers';
-import type { JournalNote, Notebook } from '../types';
+import type { AppState, JournalNote, Notebook } from '../types';
 
 const mockNote = (overrides: Partial<JournalNote>): JournalNote => ({
   id: 'n1',
@@ -133,4 +138,100 @@ test('computeAutoScrollDelta scrolls smoothly near top and bottom viewport edges
   assert.ok(computeAutoScrollDelta(20, 900) < 0);
   assert.ok(computeAutoScrollDelta(880, 900) > 0);
 });
+
+test('getMonthIndexFromIso and applyMonthToIsoDate sync month tabs accurately without timezone drift', () => {
+  assert.equal(getMonthIndexFromIso('2026-11-23'), 10);
+  assert.equal(getMonthIndexFromIso('2026-01-01'), 0);
+  assert.equal(getMonthIndexFromIso('2026-12-31'), 11);
+  assert.equal(getMonthIndexFromIso('invalid'), null);
+  assert.equal(applyMonthToIsoDate('2026-01-31', 1), '2026-02-28');
+  assert.equal(applyMonthToIsoDate('2026-03-15', 10), '2026-11-15');
+});
+
+test('computeMonthlyMoodSummary counts moods for visible month with dailyMoods priority', () => {
+  const dailyMoods = {
+    '2026-11-01': 'happy',
+    '2026-11-02': 'happy',
+    '2026-11-03': 'excited',
+    '2026-10-20': 'sad', // different month, ignored
+  };
+  const notes = [
+    mockNote({ id: 'n1', date: '2026-11-01', mood: 'stressed' }), // dailyMoods wins
+    mockNote({ id: 'n2', date: '2026-11-05', mood: 'calm' }), // counted from note
+    mockNote({ id: 'n3', date: '2026-11-06', mood: 'happy' }),
+  ];
+
+  const summary = computeMonthlyMoodSummary(2026, 10, dailyMoods, notes);
+  assert.equal(summary.totalDays, 5);
+  assert.deepEqual(summary.counts, [
+    { mood: 'happy', count: 3 },
+    { mood: 'excited', count: 1 },
+    { mood: 'calm', count: 1 },
+  ]);
+
+  const emptySummary = computeMonthlyMoodSummary(2026, 5, dailyMoods, notes);
+  assert.equal(emptySummary.totalDays, 0);
+  assert.deepEqual(emptySummary.counts, []);
+});
+
+test('validateBackupPayload rejects malformed JSON and merges valid backup safely', () => {
+  const fallback: AppState = {
+    notebooks: [],
+    notes: [],
+    stickyNotes: [],
+    resources: [],
+    customTemplates: [],
+    quickLists: [],
+    customFonts: [],
+    customStickerIds: [],
+    savedPhotos: [],
+    settings: {
+      userName: '',
+      petName: 'Yuzu',
+      musicUrl: '',
+      dailyMoods: {},
+      avatarUrl: '',
+      darkMode: false,
+      theme: 'peach-cream',
+      unlockedThemes: ['peach-cream'],
+      gems: 0,
+      streakDays: 0,
+      patternHash: null,
+      lastCheckInDate: '',
+      spellCheckEnabled: false,
+      ownedPetItems: [],
+      equippedHat: null,
+      equippedGlasses: null,
+      equippedPlant: null,
+      equippedWindow: null,
+    },
+  };
+
+  assert.equal(validateBackupPayload(null, fallback).valid, false);
+  assert.equal(validateBackupPayload({ foo: 'bar' }, fallback).valid, false);
+  assert.equal(validateBackupPayload({ notebooks: [], notes: [] }, fallback).valid, false);
+
+  const ok = validateBackupPayload(
+    {
+      notebooks: [mockNb({ id: 'nb1', title: 'Diario' })],
+      notes: [mockNote({ id: 'n1', title: 'Hoy' })],
+      settings: { userName: 'Sofi', gems: 42, ownedPetItems: ['hat-beret'], equippedHat: 'hat-beret' },
+    },
+    fallback
+  );
+  assert.equal(ok.valid, true);
+  if (ok.valid) {
+    assert.equal(ok.state.settings.userName, 'Sofi');
+    assert.equal(ok.state.settings.gems, 42);
+    assert.deepEqual(ok.state.settings.ownedPetItems, ['hat-beret']);
+    assert.equal(ok.state.settings.equippedHat, 'hat-beret');
+    assert.equal(ok.state.settings.spellCheckEnabled, false);
+  }
+});
+
+test('clampFloatingWidgetPos keeps circular music button inside viewport bounds', () => {
+  assert.deepEqual(clampFloatingWidgetPos(-20, 999, 52, 52, 390, 844, 12), { x: 12, y: 780 });
+  assert.deepEqual(clampFloatingWidgetPos(450, 200, 52, 52, 390, 844, 12), { x: 326, y: 200 });
+});
+
 

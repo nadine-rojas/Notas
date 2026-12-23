@@ -36,6 +36,8 @@ import {
   Moon,
   MoreVertical,
   Music,
+  SendToBack,
+  BringToFront,
 } from 'lucide-react';
 import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
@@ -63,9 +65,11 @@ import {
 } from '../data/stickers';
 import { idbDelete, idbGet, idbSet, registerUploadedFont } from '../utils/indexedDb';
 import {
+  applyMonthToIsoDate,
   clampSheetPosition,
   computeAutoScrollDelta,
   formatShortDateEs,
+  getMonthIndexFromIso,
   sanitizeExternalUrl,
 } from '../utils/journalHelpers';
 import { CitrusMascot } from './CitrusMascot';
@@ -1288,7 +1292,7 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
 
   return (
     <div
-      className="min-h-screen flex flex-col pb-24"
+      className="min-h-screen flex flex-col pb-28"
       onClick={() => {
         if (moreMenuOpen) setMoreMenuOpen(false);
       }}
@@ -1546,7 +1550,12 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
               className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 mb-4 border-b border-dashed"
             >
               <div className="flex items-center gap-2.5">
-                <CitrusMascot mood={normalizeMoodId(activeNote.mood) ?? 'happy'} size={62} />
+                <CitrusMascot
+                  mood={normalizeMoodId(activeNote.mood) ?? 'happy'}
+                  size={62}
+                  hatId={state.settings.equippedHat}
+                  glassesId={state.settings.equippedGlasses}
+                />
                 <div>
                   <div
                     style={{ color: paperInkMuted }}
@@ -1557,8 +1566,8 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
                       value={activeNote.date}
                       onChange={(e) => {
                         const val = e.target.value;
-                        const mIdx = Number(val.split('-')[1]) - 1;
-                        onUpdateNote(activeNote.id, { date: val, monthIndex: Number.isNaN(mIdx) ? activeNote.monthIndex : mIdx });
+                        const mIdx = getMonthIndexFromIso(val);
+                        onUpdateNote(activeNote.id, { date: val, monthIndex: mIdx ?? activeNote.monthIndex });
                       }}
                       aria-label="Fecha de la entrada"
                       style={{ color: paperInkMuted, colorScheme: isPaperDark ? 'dark' : 'light' }}
@@ -1620,6 +1629,7 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
               value={activeNote.content}
               onChange={(e) => onUpdateNote(activeNote.id, { content: e.target.value })}
               onInput={resizeTextarea}
+              spellCheck={Boolean(state.settings.spellCheckEnabled)}
               placeholder="Escribe aquí tus pensamientos, planes o pequeños momentos de hoy..."
               aria-label="Contenido de la página del diario"
               style={{
@@ -1665,10 +1675,10 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
               </div>
             )}
 
-            {/* Full-sheet absolute freeform layer for widgets, quotes, polaroids & stickers (stacked cleanly on mobile) */}
+            {/* Full-sheet absolute freeform layer for widgets, quotes, polaroids & stickers (no z-index trap so behind-text stickers sit behind textarea) */}
             <div
               data-testid="sheet-items-layer"
-              className="flex flex-col gap-3 mt-4 sm:block sm:mt-0 sm:absolute sm:inset-0 sm:z-20 sm:pointer-events-none"
+              className="flex flex-col gap-3 mt-4 sm:block sm:mt-0 sm:absolute sm:inset-0 sm:pointer-events-none"
             >
               {activeNote.widgets.map((widget) => (
                 <EditorWidgetCard
@@ -1718,6 +1728,7 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
                       })
                     }
                     rows={2}
+                    spellCheck={Boolean(state.settings.spellCheckEnabled)}
                     className="w-full bg-transparent resize-none font-hand text-lg leading-snug text-[#4a3933] focus:outline-none"
                   />
                 </div>
@@ -1774,11 +1785,13 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
                   {activeNote.stickers.map((st) => {
                     const isSelected = selectedStickerId === st.id;
                     const invScale = 1 / Math.max(0.5, st.scale);
+                    const isBehind = Boolean(st.behindText);
                     return (
                       <div
                         key={st.id}
                         data-testid="placed-sticker"
                         data-selected={isSelected ? 'true' : 'false'}
+                        data-layer={isBehind ? 'behind' : 'front'}
                         style={{
                           left: st.x,
                           top: st.y,
@@ -1792,7 +1805,9 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
                         className={`relative sm:absolute sm:pointer-events-auto cursor-grab active:cursor-grabbing select-none touch-none ${
                           isSelected
                             ? 'z-50 ring-2 ring-dashed ring-[var(--bujo-accent-strong)] bg-white/25 rounded-xl p-1'
-                            : 'z-30'
+                            : isBehind
+                              ? 'z-[5] opacity-90'
+                              : 'z-30'
                         }`}
                       >
                         <StickerVisual kind={st.kind} label={st.label} src={st.src} bg={st.bg} />
@@ -1875,6 +1890,31 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
                               >
                                 <RotateCw className="w-3.5 h-3.5" />
                               </button>
+                              <span className="w-px h-4 bg-[var(--bujo-border)] mx-0.5" aria-hidden="true" />
+                              <button
+                                type="button"
+                                aria-label={isBehind ? 'Traer sticker al frente' : 'Enviar sticker detrás del texto'}
+                                title={isBehind ? 'Traer al frente (encima del texto)' : 'Enviar atrás (detrás del texto)'}
+                                aria-pressed={isBehind}
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onMouseDown={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onUpdateNote(activeNote.id, {
+                                    stickers: activeNote.stickers.map((x) =>
+                                      x.id === st.id ? { ...x, behindText: !x.behindText } : x
+                                    ),
+                                  });
+                                }}
+                                className={`h-6 px-1.5 inline-flex items-center gap-1 rounded text-[10px] font-bold whitespace-nowrap cursor-pointer transition ${
+                                  isBehind
+                                    ? 'bg-[var(--bujo-accent)] text-[#2a1b22]'
+                                    : 'hover:bg-[var(--bujo-surface-alt)] text-[var(--bujo-ink)]'
+                                }`}
+                              >
+                                {isBehind ? <BringToFront className="w-3.5 h-3.5" /> : <SendToBack className="w-3.5 h-3.5" />}
+                                <span>{isBehind ? 'Al frente' : 'Atrás'}</span>
+                              </button>
                             </div>
                           </>
                         )}
@@ -1884,6 +1924,33 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
                 </div>
               )}
             </div>
+
+            {/* Quick re-select chips for stickers placed behind the text layer */}
+            {activeNote.stickers.some((s) => s.behindText) && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="relative z-30 mt-3 inline-flex flex-wrap items-center gap-1.5 rounded-xl bg-[var(--bujo-surface)]/88 border border-[var(--bujo-border)] px-2.5 py-1.5 text-[10px] text-[var(--bujo-ink-muted)] shadow-sm"
+              >
+                <SendToBack className="w-3 h-3 shrink-0" />
+                <span className="font-semibold">Detrás del texto:</span>
+                {activeNote.stickers
+                  .filter((s) => s.behindText)
+                  .map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => setSelectedStickerId(s.id)}
+                      className={`rounded-lg px-2 py-0.5 font-semibold cursor-pointer transition ${
+                        selectedStickerId === s.id
+                          ? 'bg-[var(--bujo-accent)] text-[#2a1b22]'
+                          : 'bg-[var(--bujo-surface-alt)] text-[var(--bujo-ink)] hover:bg-[var(--bujo-accent-soft)]'
+                      }`}
+                    >
+                      {s.kind === 'emoji' ? s.label : s.label.slice(0, 14) || 'Sticker'}
+                    </button>
+                  ))}
+              </div>
+            )}
 
             {/* Drawing Canvas Overlay */}
             <canvas
@@ -1959,7 +2026,8 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
             className="hidden sm:flex flex-col justify-between py-4 ml-2 shrink-0 z-20"
           >
             {MONTHS_ES.map((m, idx) => {
-              const active = activeNote.monthIndex === idx;
+              const syncedMonthIdx = getMonthIndexFromIso(activeNote.date) ?? activeNote.monthIndex;
+              const active = syncedMonthIdx === idx;
               const tabColors = [
                 '#f9d7df', '#fce3c8', '#fff2bd', '#d6eedc', '#cfe9f8', '#e2d8f8',
                 '#fad6eb', '#ffe0cc', '#f9f0c0', '#d4edd8', '#cbe5f6', '#e0d5f6',
@@ -1968,10 +2036,17 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
                 <button
                   key={m}
                   type="button"
-                  onClick={() => onUpdateNote(activeNote.id, { monthIndex: idx })}
+                  aria-current={active ? 'true' : undefined}
+                  aria-label={`Mes ${m}`}
+                  onClick={() =>
+                    onUpdateNote(activeNote.id, {
+                      monthIndex: idx,
+                      date: applyMonthToIsoDate(activeNote.date, idx),
+                    })
+                  }
                   style={{ backgroundColor: tabColors[idx] }}
                   className={`rounded-r-lg border border-l-0 border-[#8c7366]/25 px-1.5 py-1.5 text-[10px] font-bold tracking-wider text-[#4a3933] transition cursor-pointer ${
-                    active ? 'translate-x-1 shadow-md ring-1 ring-[var(--bujo-ink)]/25' : 'opacity-80 hover:opacity-100'
+                    active ? 'translate-x-1 shadow-md ring-2 ring-[var(--bujo-accent-strong)]/60 opacity-100' : 'opacity-75 hover:opacity-100'
                   }`}
                 >
                   {m}

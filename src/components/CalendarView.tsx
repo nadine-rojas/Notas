@@ -2,13 +2,15 @@ import React, { useMemo, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, Plus, Sun, Moon, Sparkles, Grid } from 'lucide-react';
 import { JournalNote, MoodId } from '../types';
 import { MONTHS_FULL_ES, MOOD_OPTIONS, WEEKDAYS_ES, normalizeMoodId } from '../data/stickers';
-import { formatShortDateEs, getTodayIso } from '../utils/journalHelpers';
+import { computeMonthlyMoodSummary, formatShortDateEs, getTodayIso } from '../utils/journalHelpers';
 import { CitrusMascot } from './CitrusMascot';
 
 interface CalendarViewProps {
   notes: JournalNote[];
   dailyMoods: Record<string, MoodId>;
   darkMode: boolean;
+  hatId?: string | null;
+  glassesId?: string | null;
   onToggleDarkMode: () => void;
   onSetDailyMood: (isoDate: string, mood: MoodId) => void;
   onOpenNote: (noteId: string) => void;
@@ -116,6 +118,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   notes,
   dailyMoods,
   darkMode,
+  hatId = null,
+  glassesId = null,
   onToggleDarkMode,
   onSetDailyMood,
   onOpenNote,
@@ -170,6 +174,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
   const selectedNotes = notesByDate[selectedDate] || [];
   const selectedMood = getMoodForDate(selectedDate);
+  const monthlySummary = useMemo(
+    () => computeMonthlyMoodSummary(year, month, dailyMoods, notes),
+    [year, month, dailyMoods, notes]
+  );
 
   return (
     <div
@@ -224,7 +232,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         {/* Top Minimalist Header: Mascot Left | YYYY.MM ▼ Center | Toggles Right */}
         <header className="flex items-center justify-between gap-3 mb-3.5">
           <div className="w-11 h-11 rounded-2xl bg-white/80 dark:bg-[#2a2436]/80 backdrop-blur-sm border border-white/70 dark:border-white/10 shadow-sm flex items-center justify-center">
-            <CitrusMascot mood={selectedMood ?? 'happy'} size={34} />
+            <CitrusMascot mood={selectedMood ?? 'happy'} size={34} hatId={hatId} glassesId={glassesId} />
           </div>
 
           <div className="relative flex items-center gap-1">
@@ -405,6 +413,53 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             })}
           </div>
         </div>
+
+        {/* Monthly Mood Summary Mini Card */}
+        <section
+          aria-label="Resumen mensual de ánimos"
+          data-testid="calendar-monthly-summary"
+          className={`mt-3.5 rounded-3xl backdrop-blur-md border px-4 py-3 shadow-sm ${
+            darkMode
+              ? 'bg-[#232b3e]/84 border-white/12'
+              : 'bg-white/86 border-white/95'
+          }`}
+        >
+          {monthlySummary.totalDays > 0 ? (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+              <span className="text-xs font-bold text-[#2d4537] dark:text-[#f2f7ff] shrink-0">
+                Tu mes:
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {monthlySummary.counts.map((entry) => {
+                  const meta = MOOD_OPTIONS.find((m) => m.id === entry.mood);
+                  if (!meta) return null;
+                  return (
+                    <span
+                      key={entry.mood}
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold tabular-nums border ${
+                        darkMode
+                          ? 'bg-white/8 border-white/12 text-[#e6eef7]'
+                          : 'bg-[#f4fbf3] border-[#d3ebd0] text-[#33523d]'
+                      }`}
+                    >
+                      <DandelionMoodFlower mood={entry.mood} size={18} />
+                      <span>
+                        {entry.count} {entry.count === 1 ? 'día' : 'días'} {meta.label}
+                      </span>
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <p className="text-xs text-[#5d7768] dark:text-[#aec0d6] flex items-center gap-2">
+              <DandelionMoodFlower mood="happy" size={20} />
+              <span>
+                Aún no hay días registrados en {MONTHS_FULL_ES[month]}. ¡Toca una carita abajo para guardar tu primer día!
+              </span>
+            </p>
+          )}
+        </section>
 
         {/* Selected Day Details & Quick Mood Logger */}
         <div

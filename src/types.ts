@@ -28,6 +28,7 @@ export interface PlacedSticker {
   y: number;
   scale: number;
   rotation: number;
+  behindText?: boolean;
 }
 
 export interface PolaroidItem {
@@ -160,6 +161,12 @@ export interface UserSettings {
   streakDays: number;
   patternHash: string | null; // hashed 3x3 sequence
   lastCheckInDate: string;
+  spellCheckEnabled?: boolean;
+  ownedPetItems?: string[];
+  equippedHat?: string | null;
+  equippedGlasses?: string | null;
+  equippedPlant?: string | null;
+  equippedWindow?: string | null;
 }
 
 export interface SavedPhotoMeta {

@@ -32,6 +32,12 @@ export function createSeedState(): AppState {
       streakDays: 0,
       patternHash: null,
       lastCheckInDate: '',
+      spellCheckEnabled: false,
+      ownedPetItems: [],
+      equippedHat: null,
+      equippedGlasses: null,
+      equippedPlant: null,
+      equippedWindow: null,
     },
   };
 }
