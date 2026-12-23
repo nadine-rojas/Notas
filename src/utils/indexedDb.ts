@@ -1,7 +1,7 @@
-import type { SavedMusicRecord } from '../types';
+import type { SavedMusicRecord, SavedVideoRecord } from '../types';
 
 const DB_NAME = 'momo_bujo_assets_v1';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 export type AssetStoreName =
   | 'fonts'
@@ -11,7 +11,8 @@ export type AssetStoreName =
   | 'backgrounds'
   | 'covers'
   | 'avatars'
-  | 'saved_music';
+  | 'saved_music'
+  | 'saved_videos';
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -27,6 +28,7 @@ function openDb(): Promise<IDBDatabase> {
         'covers',
         'avatars',
         'saved_music',
+        'saved_videos',
       ];
       for (const name of stores) {
         if (!db.objectStoreNames.contains(name)) {
@@ -96,6 +98,22 @@ export async function updateMusicTrackDuration(id: string, duration: number): Pr
 
 export async function deleteMusicTrack(id: string): Promise<void> {
   await idbDelete('saved_music', id);
+}
+
+export async function saveVideoAsset(record: SavedVideoRecord): Promise<void> {
+  await idbSet<SavedVideoRecord>('saved_videos', record.id, record);
+}
+
+export async function getVideoAsset(id: string): Promise<SavedVideoRecord | undefined> {
+  return idbGet<SavedVideoRecord>('saved_videos', id);
+}
+
+export async function getAllVideoAssets(): Promise<SavedVideoRecord[]> {
+  return idbGetAll<SavedVideoRecord>('saved_videos');
+}
+
+export async function deleteVideoAsset(id: string): Promise<void> {
+  await idbDelete('saved_videos', id);
 }
 
 export async function registerUploadedFont(familyName: string, data: ArrayBuffer): Promise<void> {

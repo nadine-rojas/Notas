@@ -22,6 +22,8 @@ export interface PlacedSticker {
   id: string;
   kind: 'emoji' | 'svg' | 'image' | 'phrase';
   src?: string;
+  stickerAssetId?: string; // IndexedDB key in 'stickers' store (avoids bloating localStorage with GIF/image bytes)
+  isGif?: boolean;
   label: string;
   bg?: string;
   x: number;
@@ -55,6 +57,40 @@ export interface VoiceClip {
   durationSec: number;
   audioKey: string; // IndexedDB key
   createdAt: string;
+}
+
+export interface PageVideo {
+  id: string;
+  videoKey: string; // IndexedDB key in 'saved_videos'
+  title: string;
+  caption: string;
+  mimeType: string;
+  duration?: number;
+  size?: number;
+  x: number;
+  y: number;
+  width: number;
+  rotation: number;
+  behindText?: boolean;
+  createdAt: string;
+}
+
+export interface SavedVideoRecord {
+  id: string;
+  title: string;
+  fileName: string;
+  mimeType: string;
+  duration: number;
+  size: number;
+  uploadedAt: string;
+  blob: Blob;
+}
+
+export interface CustomStickerMeta {
+  id: string;
+  label: string;
+  isGif?: boolean;
+  mimeType?: string;
 }
 
 export type WidgetType = 'focus' | 'reward' | 'music' | 'checklist' | 'weekdays';
@@ -98,6 +134,7 @@ export interface JournalNote {
   textBlocks: TextBlock[];
   widgets: PageWidget[];
   voiceClips: VoiceClip[];
+  videos?: PageVideo[];
   drawingDataUrl?: string;
   templateId?: string;
   updatedAt: string;
@@ -197,7 +234,7 @@ export interface AppState {
   customTemplates: CustomTemplate[];
   quickLists: QuickListItem[];
   customFonts: CustomFontMeta[];
-  customStickerIds: { id: string; label: string }[];
+  customStickerIds: CustomStickerMeta[];
   savedPhotos: SavedPhotoMeta[];
   settings: UserSettings;
 }

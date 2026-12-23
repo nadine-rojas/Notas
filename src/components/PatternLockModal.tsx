@@ -26,9 +26,16 @@ export const PatternLockModal: React.FC<PatternLockModalProps> = ({
   onCancel,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const drawingRef = useRef(false);
+  const pathRef = useRef<number[]>([]);
   const [drawing, setDrawing] = useState(false);
   const [path, setPath] = useState<number[]>([]);
   const [pointerPos, setPointerPos] = useState<{ x: number; y: number } | null>(null);
+
+  const setPathSync = (next: number[]) => {
+    pathRef.current = next;
+    setPath(next);
+  };
 
   // Step state:
   // 'verify-current' -> used by unlock, change, remove
@@ -58,7 +65,7 @@ export const PatternLockModal: React.FC<PatternLockModalProps> = ({
     if (typeof navigator !== 'undefined' && navigator.vibrate) {
       navigator.vibrate(110);
     }
-    setTimeout(() => setPath([]), 420);
+    setTimeout(() => setPathSync([]), 420);
   };
 
   const getSvgCoords = (clientX: number, clientY: number) => {
@@ -81,6 +88,7 @@ export const PatternLockModal: React.FC<PatternLockModalProps> = ({
   };
 
   const finishStroke = (seq: number[]) => {
+    drawingRef.current = false;
     setDrawing(false);
     setPointerPos(null);
 
@@ -100,7 +108,7 @@ export const PatternLockModal: React.FC<PatternLockModalProps> = ({
       } else if (mode === 'change') {
         setMessage('¡Correcto! Ahora dibuja tu nuevo patrón');
         setTimeout(() => {
-          setPath([]);
+          setPathSync([]);
           setStepOk(false);
           setStep('new-pattern');
         }, 420);
@@ -119,7 +127,7 @@ export const PatternLockModal: React.FC<PatternLockModalProps> = ({
       setStepOk(true);
       setMessage('Ahora confirma tu nuevo patrón');
       setTimeout(() => {
-        setPath([]);
+        setPathSync([]);
         setStepOk(false);
         setStep('confirm-new');
       }, 280);
@@ -146,28 +154,29 @@ export const PatternLockModal: React.FC<PatternLockModalProps> = ({
     e.currentTarget.setPointerCapture(e.pointerId);
     const pt = getSvgCoords(e.clientX, e.clientY);
     if (!pt) return;
+    drawingRef.current = true;
     setDrawing(true);
     setIsError(false);
     setStepOk(false);
     setPointerPos(pt);
     const hit = findHitDot(pt.x, pt.y);
-    setPath(hit !== null ? [hit] : []);
+    setPathSync(hit !== null ? [hit] : []);
   };
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!drawing) return;
+    if (!drawingRef.current) return;
     const pt = getSvgCoords(e.clientX, e.clientY);
     if (!pt) return;
     setPointerPos(pt);
     const hit = findHitDot(pt.x, pt.y);
-    if (hit !== null && !path.includes(hit)) {
-      setPath((prev) => [...prev, hit]);
+    if (hit !== null && !pathRef.current.includes(hit)) {
+      setPathSync([...pathRef.current, hit]);
     }
   };
 
   const handlePointerUp = () => {
-    if (!drawing) return;
-    finishStroke(path);
+    if (!drawingRef.current) return;
+    finishStroke(pathRef.current);
   };
 
   const linePoints = path.map((id) => DOT_COORDS[id]);
@@ -264,10 +273,10 @@ export const PatternLockModal: React.FC<PatternLockModalProps> = ({
 
             {linePoints.map((pt, i) => {
               const next = linePoints[i + 1];
-              if (!next) return null;
+              if (!next || pt.id === next.id) return null;
               return (
                 <line
-                  key={`${pt.id}-${next.id}`}
+                  key={`${i}-${pt.id}-${next.id}`}
                   x1={pt.cx}
                   y1={pt.cy}
                   x2={next.cx}
@@ -325,7 +334,7 @@ export const PatternLockModal: React.FC<PatternLockModalProps> = ({
               type="button"
               onClick={() => {
                 setDraftPattern(null);
-                setPath([]);
+                setPathSync([]);
                 setStep('new-pattern');
                 setIsError(false);
                 setMessage('Dibuja tu nuevo patrón (mínimo 4 puntos)');

@@ -20,7 +20,15 @@ export const StickerVisual: React.FC<StickerVisualProps> = ({ kind, label, src, 
     );
   }
 
-  if (kind === 'image' && src) {
+  if (kind === 'image') {
+    if (!src) {
+      return (
+        <div
+          aria-label={label}
+          className={`w-16 h-16 rounded-xl bg-[var(--bujo-surface-alt)]/70 animate-pulse ${className}`}
+        />
+      );
+    }
     return (
       <img
         src={src}

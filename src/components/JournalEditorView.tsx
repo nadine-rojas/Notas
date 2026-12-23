@@ -38,21 +38,25 @@ import {
   Music,
   SendToBack,
   BringToFront,
+  Film,
 } from 'lucide-react';
 import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
 import {
   AppState,
   CustomFontMeta,
+  CustomStickerMeta,
   CustomTemplate,
   JournalNote,
   MoodId,
   Notebook,
+  PageVideo,
   PaperType,
   PlacedSticker,
   PolaroidItem,
   ResourceLink,
   SavedPhotoMeta,
+  SavedVideoRecord,
   WidgetType,
 } from '../types';
 import {
@@ -63,7 +67,15 @@ import {
   MOOD_OPTIONS,
   normalizeMoodId,
 } from '../data/stickers';
-import { idbDelete, idbGet, idbSet, registerUploadedFont } from '../utils/indexedDb';
+import {
+  deleteVideoAsset,
+  getVideoAsset,
+  idbDelete,
+  idbGet,
+  idbSet,
+  registerUploadedFont,
+  saveVideoAsset,
+} from '../utils/indexedDb';
 import {
   applyMonthToIsoDate,
   clampSheetPosition,
@@ -72,6 +84,16 @@ import {
   getMonthIndexFromIso,
   sanitizeExternalUrl,
 } from '../utils/journalHelpers';
+import {
+  clampVideoWidth,
+  cleanMediaTitle,
+  formatFileSize,
+  isGifFile,
+  isGifStickerSource,
+  isSupportedStickerFile,
+  isSupportedVideoFile,
+  isVideoKeyStillReferenced,
+} from '../utils/mediaHelpers';
 import { CitrusMascot } from './CitrusMascot';
 import { StickerVisual } from './StickerVisual';
 import { ColorWheelPicker } from './ColorWheelPicker';
@@ -88,7 +110,7 @@ interface JournalEditorViewProps {
   onUpdateNote: (noteId: string, patch: Partial<JournalNote>) => void;
   onDeleteNote: (noteId: string) => void;
   onAddCustomFont: (meta: CustomFontMeta) => void;
-  onAddCustomStickers: (items: { id: string; label: string }[]) => void;
+  onAddCustomStickers: (items: CustomStickerMeta[]) => void;
   onAddPhotoMeta: (meta: SavedPhotoMeta) => void;
   onSaveTemplate: (tpl: CustomTemplate) => void;
   onAddResource: (res: ResourceLink) => void;
@@ -139,7 +161,7 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
   const lastPointerRef = useRef<{ clientX: number; clientY: number }>({ clientX: 0, clientY: 0 });
   const autoScrollRafRef = useRef<number | null>(null);
   const dragRef = useRef<{
-    type: 'sticker' | 'polaroid' | 'textblock' | 'widget';
+    type: 'sticker' | 'polaroid' | 'textblock' | 'widget' | 'video';
     id: string;
     grabOffsetX: number;
     grabOffsetY: number;
@@ -156,6 +178,7 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
   const [mobileSheet, setMobileSheet] = useState<null | 'style' | 'templates' | 'stickers' | 'resources' | 'widgets'>(null);
 
   const [selectedStickerId, setSelectedStickerId] = useState<string | null>(null);
+  const [selectedVideoId, setSelectedVideoId] = useState<string | null>(null);
   const [drawMode, setDrawMode] = useState(false);
   const [brushColor, setBrushColor] = useState('#d97a96');
   const [brushSize, setBrushSize] = useState(4);
@@ -171,6 +194,11 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
   const [paperBgUrl, setPaperBgUrl] = useState<string | null>(null);
   const [photoUrls, setPhotoUrls] = useState<Record<string, string>>({});
   const [customStickerUrls, setCustomStickerUrls] = useState<Record<string, string>>({});
+  const [customStickerGifs, setCustomStickerGifs] = useState<Record<string, boolean>>({});
+  const [videoUrls, setVideoUrls] = useState<Record<string, string>>({});
+  const [videoLoadingKeys, setVideoLoadingKeys] = useState<Record<string, boolean>>({});
+  const stickerBlobCacheRef = useRef<Map<string, string>>(new Map());
+  const videoBlobCacheRef = useRef<Map<string, string>>(new Map());
 
   const [newResTitle, setNewResTitle] = useState('');
   const [newResUrl, setNewResUrl] = useState('');
@@ -205,10 +233,23 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
     return () => window.removeEventListener('resize', onResize);
   }, [resizeTextarea]);
 
-  // Clear sticker selection when switching note pages
+  // Clear sticker/video selection when switching note pages
   useEffect(() => {
     setSelectedStickerId(null);
+    setSelectedVideoId(null);
   }, [activeNote.id]);
+
+  // Revoke any created blob object URLs on unmount to avoid memory leaks
+  useEffect(() => {
+    const stickerCache = stickerBlobCacheRef.current;
+    const videoCache = videoBlobCacheRef.current;
+    return () => {
+      stickerCache.forEach((url) => URL.revokeObjectURL(url));
+      stickerCache.clear();
+      videoCache.forEach((url) => URL.revokeObjectURL(url));
+      videoCache.clear();
+    };
+  }, []);
 
   // Delete currently selected sticker helper (persisted immediately via onUpdateNote)
   const deleteSticker = useCallback(
@@ -221,9 +262,35 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
     [activeNote.id, activeNote.stickers, onUpdateNote]
   );
 
-  // Support Delete / Suprimir / Backspace keyboard deletion for the selected sticker
+  // Delete currently selected video card (and remove IndexedDB blob if no other note references it)
+  const deleteVideo = useCallback(
+    (video: PageVideo) => {
+      const nextVideos = (activeNote.videos ?? []).filter((x) => x.id !== video.id);
+      onUpdateNote(activeNote.id, { videos: nextVideos });
+      setSelectedVideoId((cur) => (cur === video.id ? null : cur));
+
+      const stillOnThisNote = nextVideos.some((x) => x.videoKey === video.videoKey);
+      const stillOnOtherNote = isVideoKeyStillReferenced(state.notes, video.videoKey, activeNote.id);
+      if (!stillOnThisNote && !stillOnOtherNote) {
+        const cached = videoBlobCacheRef.current.get(video.videoKey);
+        if (cached) {
+          URL.revokeObjectURL(cached);
+          videoBlobCacheRef.current.delete(video.videoKey);
+        }
+        setVideoUrls((prev) => {
+          const copy = { ...prev };
+          delete copy[video.videoKey];
+          return copy;
+        });
+        deleteVideoAsset(video.videoKey).catch(() => {});
+      }
+    },
+    [activeNote.id, activeNote.videos, onUpdateNote, state.notes]
+  );
+
+  // Support Delete / Suprimir / Backspace keyboard deletion for selected sticker or video
   useEffect(() => {
-    if (!selectedStickerId) return;
+    if (!selectedStickerId && !selectedVideoId) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const isEditingText =
@@ -235,16 +302,22 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
       if (isEditingText) return;
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
-        deleteSticker(selectedStickerId);
+        if (selectedStickerId) {
+          deleteSticker(selectedStickerId);
+        } else if (selectedVideoId) {
+          const targetVid = (activeNote.videos ?? []).find((v) => v.id === selectedVideoId);
+          if (targetVid) deleteVideo(targetVid);
+        }
       } else if (e.key === 'Escape') {
         setSelectedStickerId(null);
+        setSelectedVideoId(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedStickerId, deleteSticker]);
+  }, [selectedStickerId, selectedVideoId, deleteSticker, deleteVideo, activeNote.videos]);
 
-  // Load IndexedDB assets (custom bg, polaroids, stickers, audio)
+  // Load IndexedDB assets (custom bg, polaroids, audio, videos)
   useEffect(() => {
     let alive = true;
     const loadAssets = async () => {
@@ -268,28 +341,104 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
         if (blob) nextAudio[clip.audioKey] = URL.createObjectURL(blob);
       }
       if (alive) setAudioUrls((prev) => ({ ...prev, ...nextAudio }));
+
+      const noteVideos = activeNote.videos ?? [];
+      if (noteVideos.length > 0) {
+        const loadingPatch: Record<string, boolean> = {};
+        const loadedUrls: Record<string, string> = {};
+        for (const vid of noteVideos) {
+          if (videoBlobCacheRef.current.has(vid.videoKey)) {
+            loadedUrls[vid.videoKey] = videoBlobCacheRef.current.get(vid.videoKey)!;
+            continue;
+          }
+          loadingPatch[vid.videoKey] = true;
+        }
+        if (alive && Object.keys(loadingPatch).length > 0) {
+          setVideoLoadingKeys((prev) => ({ ...prev, ...loadingPatch }));
+        }
+        for (const vid of noteVideos) {
+          if (videoBlobCacheRef.current.has(vid.videoKey)) continue;
+          try {
+            const record = await getVideoAsset(vid.videoKey);
+            if (record?.blob instanceof Blob) {
+              const url = URL.createObjectURL(record.blob);
+              videoBlobCacheRef.current.set(vid.videoKey, url);
+              loadedUrls[vid.videoKey] = url;
+            }
+          } finally {
+            if (alive) {
+              setVideoLoadingKeys((prev) => {
+                if (!prev[vid.videoKey]) return prev;
+                const copy = { ...prev };
+                delete copy[vid.videoKey];
+                return copy;
+              });
+            }
+          }
+        }
+        if (alive && Object.keys(loadedUrls).length > 0) {
+          setVideoUrls((prev) => ({ ...prev, ...loadedUrls }));
+        }
+      }
     };
     loadAssets();
     return () => {
       alive = false;
     };
-  }, [activeNote.id, activeNote.paperBgKey, activeNote.polaroids.length, activeNote.voiceClips.length]);
+  }, [
+    activeNote.id,
+    activeNote.paperBgKey,
+    activeNote.polaroids.length,
+    activeNote.voiceClips.length,
+    activeNote.videos?.length,
+  ]);
+
+  // Hydrate custom stickers (both raw Blobs for animated GIFs/new uploads and legacy data URLs)
+  const noteStickerAssetIdsKey = activeNote.stickers
+    .map((s) => s.stickerAssetId)
+    .filter(Boolean)
+    .join(',');
 
   useEffect(() => {
     let alive = true;
     const loadStickers = async () => {
-      const next: Record<string, string> = {};
-      for (const st of state.customStickerIds) {
-        const data = await idbGet<string>('stickers', st.id);
-        if (data) next[st.id] = data;
+      const ids = new Set<string>(state.customStickerIds.map((s) => s.id));
+      for (const s of activeNote.stickers) {
+        if (s.stickerAssetId) ids.add(s.stickerAssetId);
       }
-      if (alive) setCustomStickerUrls(next);
+      const nextUrls: Record<string, string> = {};
+      const nextGifs: Record<string, boolean> = {};
+
+      for (const id of ids) {
+        const meta = state.customStickerIds.find((m) => m.id === id);
+        if (meta?.isGif || meta?.mimeType === 'image/gif') {
+          nextGifs[id] = true;
+        }
+        if (stickerBlobCacheRef.current.has(id)) {
+          nextUrls[id] = stickerBlobCacheRef.current.get(id)!;
+          continue;
+        }
+        const data = await idbGet<Blob | string>('stickers', id);
+        if (data instanceof Blob) {
+          const url = URL.createObjectURL(data);
+          stickerBlobCacheRef.current.set(id, url);
+          nextUrls[id] = url;
+          if (data.type === 'image/gif') nextGifs[id] = true;
+        } else if (typeof data === 'string') {
+          nextUrls[id] = data;
+          if (/^data:image\/gif[;,]/i.test(data)) nextGifs[id] = true;
+        }
+      }
+      if (alive) {
+        setCustomStickerUrls((prev) => ({ ...prev, ...nextUrls }));
+        setCustomStickerGifs((prev) => ({ ...prev, ...nextGifs }));
+      }
     };
     loadStickers();
     return () => {
       alive = false;
     };
-  }, [state.customStickerIds]);
+  }, [state.customStickerIds, noteStickerAssetIdsKey]);
 
   // Restore canvas drawing whenever active note changes
   useEffect(() => {
@@ -395,6 +544,10 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
       update(note.id, {
         textBlocks: note.textBlocks.map((t) => (t.id === d.id ? { ...t, x: nx, y: ny } : t)),
       });
+    } else if (d.type === 'video') {
+      update(note.id, {
+        videos: (note.videos ?? []).map((v) => (v.id === d.id ? { ...v, x: nx, y: ny } : v)),
+      });
     } else {
       update(note.id, {
         widgets: note.widgets.map((w) => (w.id === d.id ? { ...w, x: nx, y: ny } : w)),
@@ -458,13 +611,13 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
 
   const startItemDrag = (
     e: React.PointerEvent,
-    type: 'sticker' | 'polaroid' | 'textblock' | 'widget',
+    type: 'sticker' | 'polaroid' | 'textblock' | 'widget' | 'video',
     id: string,
     origX: number,
     origY: number,
     measureEl?: HTMLElement | null
   ) => {
-    if ((e.target as HTMLElement).closest('button, textarea, input')) return;
+    if ((e.target as HTMLElement).closest('button, textarea, input, video')) return;
     const sheetEl = sheetRef.current;
     if (!sheetEl) return;
 
@@ -485,7 +638,13 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
     };
     lastPointerRef.current = { clientX: e.clientX, clientY: e.clientY };
 
-    if (type === 'sticker') setSelectedStickerId(id);
+    if (type === 'sticker') {
+      setSelectedStickerId(id);
+      setSelectedVideoId(null);
+    } else if (type === 'video') {
+      setSelectedVideoId(id);
+      setSelectedStickerId(null);
+    }
 
     window.addEventListener('pointermove', handleWindowPointerMove, { passive: true });
     window.addEventListener('pointerup', endItemDrag);
@@ -544,60 +703,90 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
     e.target.value = '';
   };
 
-  // --- Upload Multiple Custom Stickers in Batch (.png / .webp / .jpg / .svg) ---
+  // --- Upload Multiple Custom Stickers in Batch (.gif / .png / .webp / .jpg / .svg) ---
+  // Saves original Blob directly into IndexedDB without touching <canvas>, preserving GIF animation!
   const handleStickerUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
     e.target.value = '';
     if (files.length === 0) return;
 
+    const validFiles = files.filter((file) => isSupportedStickerFile(file));
+    if (validFiles.length === 0) {
+      setExportStatus('Selecciona imágenes o GIFs válidos (.gif, .png, .webp, .jpg).');
+      setTimeout(() => setExportStatus(''), 2800);
+      return;
+    }
+
     const baseTs = Date.now();
-    const readFile = (file: File, index: number) =>
-      new Promise<{ id: string; label: string; dataUrl: string } | null>((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          if (typeof reader.result !== 'string') {
-            resolve(null);
-            return;
-          }
-          const id = `cst-${baseTs}-${index}-${Math.random().toString(36).slice(2, 6)}`;
-          const label = file.name.replace(/\.[^.]+$/, '').slice(0, 22) || `Sticker ${index + 1}`;
-          resolve({ id, label, dataUrl: reader.result });
-        };
-        reader.onerror = () => resolve(null);
-        reader.readAsDataURL(file);
-      });
+    const loaded = validFiles.map((file, index) => {
+      const id = `cst-${baseTs}-${index}-${Math.random().toString(36).slice(2, 6)}`;
+      const label = cleanMediaTitle(file.name, `Sticker ${index + 1}`, 22);
+      const isGif = isGifFile(file);
+      const mimeType = file.type || (isGif ? 'image/gif' : 'image/png');
+      return { id, label, isGif, mimeType, file };
+    });
 
-    const loaded = (await Promise.all(files.map(readFile))).filter(
-      (x): x is { id: string; label: string; dataUrl: string } => x !== null
-    );
-    if (loaded.length === 0) return;
-
-    await Promise.all(loaded.map((item) => idbSet('stickers', item.id, item.dataUrl)));
+    try {
+      await Promise.all(loaded.map((item) => idbSet('stickers', item.id, item.file)));
+    } catch {
+      setExportStatus('No se pudieron guardar los stickers. Verifica el espacio disponible.');
+      setTimeout(() => setExportStatus(''), 3000);
+      return;
+    }
 
     const newUrlMap: Record<string, string> = {};
-    const newMetas: { id: string; label: string }[] = [];
+    const newGifMap: Record<string, boolean> = {};
+    const newMetas: CustomStickerMeta[] = [];
     for (const item of loaded) {
-      newUrlMap[item.id] = item.dataUrl;
-      newMetas.push({ id: item.id, label: item.label });
+      const objectUrl = URL.createObjectURL(item.file);
+      stickerBlobCacheRef.current.set(item.id, objectUrl);
+      newUrlMap[item.id] = objectUrl;
+      if (item.isGif) newGifMap[item.id] = true;
+      newMetas.push({
+        id: item.id,
+        label: item.label,
+        isGif: item.isGif,
+        mimeType: item.mimeType,
+      });
     }
 
     setCustomStickerUrls((prev) => ({ ...prev, ...newUrlMap }));
+    setCustomStickerGifs((prev) => ({ ...prev, ...newGifMap }));
     onAddCustomStickers(newMetas);
 
     if (loaded.length === 1) {
-      addSticker({ kind: 'image', label: loaded[0].label, src: loaded[0].dataUrl });
+      addSticker({
+        kind: 'image',
+        label: loaded[0].label,
+        stickerAssetId: loaded[0].id,
+        isGif: loaded[0].isGif,
+      });
     } else {
-      setExportStatus(`¡${loaded.length} stickers guardados en tu galería!`);
-      setTimeout(() => setExportStatus(''), 2600);
+      const gifCount = loaded.filter((i) => i.isGif).length;
+      setExportStatus(
+        gifCount > 0
+          ? `¡${loaded.length} stickers guardados (${gifCount} GIF animado)!`
+          : `¡${loaded.length} stickers guardados en tu galería!`
+      );
+      setTimeout(() => setExportStatus(''), 2800);
     }
   };
 
-  const addSticker = (preset: { kind: PlacedSticker['kind']; label: string; src?: string; bg?: string }) => {
+  const addSticker = (preset: {
+    kind: PlacedSticker['kind'];
+    label: string;
+    src?: string;
+    stickerAssetId?: string;
+    isGif?: boolean;
+    bg?: string;
+  }) => {
     const newSt: PlacedSticker = {
       id: `st-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       kind: preset.kind,
       label: preset.label,
-      src: preset.src,
+      src: preset.stickerAssetId ? undefined : preset.src,
+      stickerAssetId: preset.stickerAssetId,
+      isGif: preset.isGif,
       bg: preset.bg,
       x: 180 + Math.round(Math.random() * 140),
       y: getVisibleSpawnY(140, 64) + Math.round(Math.random() * 60),
@@ -606,7 +795,94 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
     };
     onUpdateNote(activeNote.id, { stickers: [...activeNote.stickers, newSt] });
     setSelectedStickerId(newSt.id);
+    setSelectedVideoId(null);
     setMobileSheet(null);
+  };
+
+  // --- Probe video duration cleanly without blocking upload ---
+  const probeVideoDuration = (file: Blob): Promise<number> =>
+    new Promise((resolve) => {
+      const tempUrl = URL.createObjectURL(file);
+      const video = document.createElement('video');
+      let done = false;
+      const finish = (dur: number) => {
+        if (done) return;
+        done = true;
+        URL.revokeObjectURL(tempUrl);
+        resolve(Number.isFinite(dur) && dur > 0 ? dur : 0);
+      };
+      const timer = setTimeout(() => finish(0), 1800);
+      video.preload = 'metadata';
+      video.onloadedmetadata = () => {
+        clearTimeout(timer);
+        finish(video.duration);
+      };
+      video.onerror = () => {
+        clearTimeout(timer);
+        finish(0);
+      };
+      video.src = tempUrl;
+    });
+
+  // --- Upload local video (.mp4 / .webm / .mov) permanently into IndexedDB 'saved_videos' ---
+  const handleVideoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    if (!isSupportedVideoFile(file)) {
+      setExportStatus('Selecciona un video compatible (.mp4, .webm o .mov).');
+      setTimeout(() => setExportStatus(''), 3000);
+      return;
+    }
+
+    const baseTs = Date.now();
+    const videoKey = `vid-${baseTs}-${Math.random().toString(36).slice(2, 6)}`;
+    const title = cleanMediaTitle(file.name, 'Mi video', 36);
+    const mimeType = file.type || 'video/mp4';
+
+    try {
+      const duration = await probeVideoDuration(file);
+      const record: SavedVideoRecord = {
+        id: videoKey,
+        title,
+        fileName: file.name,
+        mimeType,
+        duration,
+        size: file.size,
+        uploadedAt: new Date(baseTs).toISOString(),
+        blob: file,
+      };
+      await saveVideoAsset(record);
+
+      const objectUrl = URL.createObjectURL(file);
+      videoBlobCacheRef.current.set(videoKey, objectUrl);
+      setVideoUrls((prev) => ({ ...prev, [videoKey]: objectUrl }));
+
+      const newVideo: PageVideo = {
+        id: `pvid-${baseTs}-${Math.random().toString(36).slice(2, 5)}`,
+        videoKey,
+        title,
+        caption: title,
+        mimeType,
+        duration,
+        size: file.size,
+        x: 40 + Math.round(Math.random() * 60),
+        y: getVisibleSpawnY(220, 220),
+        width: 260,
+        rotation: 0,
+        createdAt: new Date(baseTs).toISOString(),
+      };
+
+      onUpdateNote(activeNote.id, { videos: [...(activeNote.videos ?? []), newVideo] });
+      setSelectedVideoId(newVideo.id);
+      setSelectedStickerId(null);
+      setExportStatus('Video guardado en tu cuaderno');
+      setTimeout(() => setExportStatus(''), 2400);
+    } catch {
+      setExportStatus('No se pudo guardar el video. Verifica el espacio disponible.');
+      setTimeout(() => setExportStatus(''), 3200);
+    }
   };
 
   // --- Quick Polaroid Image Upload from toolbar ---
@@ -1073,10 +1349,10 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
     <div className="space-y-4">
       <label className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--bujo-accent)] text-[#2a1b22] dark:text-[#1c1822] py-2.5 px-3 text-xs font-semibold hover:opacity-90 cursor-pointer shadow-sm">
         <Plus className="w-4 h-4" />
-        <span>Subir stickers (uno o varios)</span>
+        <span>Subir stickers o GIFs</span>
         <input
           type="file"
-          accept="image/*"
+          accept="image/gif,image/png,image/webp,image/*"
           multiple
           onChange={handleStickerUpload}
           className="hidden"
@@ -1093,14 +1369,32 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
             {state.customStickerIds.map((st) => {
               const src = customStickerUrls[st.id];
               if (!src) return null;
+              const isGif = isGifStickerSource(st, src) || Boolean(customStickerGifs[st.id]);
               return (
                 <button
                   key={st.id}
                   type="button"
-                  onClick={() => addSticker({ kind: 'image', label: st.label, src })}
-                  className="aspect-square rounded-xl bg-[var(--bujo-surface-alt)] p-1.5 flex items-center justify-center hover:bg-[var(--bujo-accent-soft)] transition cursor-pointer"
+                  data-testid="gallery-custom-sticker"
+                  data-gif={isGif ? 'true' : 'false'}
+                  onClick={() =>
+                    addSticker({
+                      kind: 'image',
+                      label: st.label,
+                      stickerAssetId: st.id,
+                      isGif,
+                    })
+                  }
+                  className="relative aspect-square rounded-xl bg-[var(--bujo-surface-alt)] p-1.5 flex items-center justify-center hover:bg-[var(--bujo-accent-soft)] transition cursor-pointer overflow-hidden"
                 >
                   <img src={src} alt={st.label} className="w-full h-full object-contain" />
+                  {isGif && (
+                    <span
+                      data-testid="gif-badge"
+                      className="absolute bottom-1 right-1 rounded px-1 py-[1px] text-[9px] font-extrabold leading-tight tracking-wide bg-[#2a1b22]/80 text-white shadow-sm pointer-events-none"
+                    >
+                      GIF
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -1510,7 +1804,10 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
         <main className="flex-1 max-w-[780px] min-w-0 flex items-stretch justify-center">
           <div
             ref={sheetRef}
-            onClick={() => setSelectedStickerId(null)}
+            onClick={() => {
+              setSelectedStickerId(null);
+              setSelectedVideoId(null);
+            }}
             style={{
               backgroundColor: activeNote.paperColor,
               backgroundImage: paperBgUrl ? `url(${paperBgUrl})` : undefined,
@@ -1779,19 +2076,208 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
                 </div>
               ))}
 
-              {/* Draggable, Resizable, Rotatable Stickers */}
+              {/* Draggable, Resizable, Persistent Local Video Cards */}
+              {(activeNote.videos ?? []).map((vid) => {
+                const isSelected = selectedVideoId === vid.id;
+                const isBehind = Boolean(vid.behindText);
+                const videoSrc = videoUrls[vid.videoKey];
+                const isLoading = Boolean(videoLoadingKeys[vid.videoKey]);
+                const sizeLabel = vid.size ? formatFileSize(vid.size) : '';
+                return (
+                  <div
+                    key={vid.id}
+                    data-testid="placed-video"
+                    data-selected={isSelected ? 'true' : 'false'}
+                    data-layer={isBehind ? 'behind' : 'front'}
+                    style={{
+                      left: vid.x,
+                      top: vid.y,
+                      width: vid.width,
+                      maxWidth: 'calc(100% - 16px)',
+                      transform: `rotate(${vid.rotation}deg)`,
+                    }}
+                    onPointerDownCapture={() => {
+                      setSelectedVideoId(vid.id);
+                      setSelectedStickerId(null);
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedVideoId(vid.id);
+                      setSelectedStickerId(null);
+                    }}
+                    className={`relative sm:absolute sm:pointer-events-auto mx-auto sm:mx-0 rounded-2xl bg-[var(--bujo-surface-strong)] border p-2 shadow-lg transition-shadow ${
+                      isSelected
+                        ? 'z-50 ring-2 ring-dashed ring-[var(--bujo-accent-strong)] border-[var(--bujo-accent)]'
+                        : isBehind
+                          ? 'z-[5] border-[var(--bujo-border)] opacity-90'
+                          : 'z-20 border-[var(--bujo-border)]'
+                    }`}
+                  >
+                    {/* Dedicated drag handle bar so native video play/seek controls never drag */}
+                    <div
+                      onPointerDown={(e) => startItemDrag(e, 'video', vid.id, vid.x, vid.y, e.currentTarget.parentElement)}
+                      title="Arrastra desde aquí para mover el video"
+                      className="flex items-center justify-between gap-2 px-1.5 py-1 mb-1.5 rounded-xl bg-[var(--bujo-surface-alt)] text-[10px] font-bold text-[var(--bujo-ink-muted)] cursor-grab active:cursor-grabbing select-none touch-none"
+                    >
+                      <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                        <Film className="w-3 h-3 text-[var(--bujo-accent-strong)] shrink-0" />
+                        <span className="truncate">VIDEO</span>
+                      </span>
+                      {sizeLabel && <span className="tabular-nums shrink-0 opacity-80">{sizeLabel}</span>}
+                    </div>
+
+                    {/* Video Player */}
+                    <div className="rounded-xl overflow-hidden bg-black/90 flex items-center justify-center min-h-[120px]">
+                      {videoSrc ? (
+                        <video
+                          src={videoSrc}
+                          controls
+                          playsInline
+                          preload="metadata"
+                          aria-label={vid.caption || vid.title}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedVideoId(vid.id);
+                            setSelectedStickerId(null);
+                          }}
+                          className="w-full max-h-[340px] object-contain bg-black"
+                        />
+                      ) : (
+                        <div className="p-5 text-center text-xs text-white/80">
+                          {isLoading ? 'Cargando video guardado...' : 'Video no disponible en este dispositivo'}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Editable caption */}
+                    <input
+                      type="text"
+                      value={vid.caption}
+                      placeholder="Escribe una nota para este video..."
+                      aria-label="Pie de video"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) =>
+                        onUpdateNote(activeNote.id, {
+                          videos: (activeNote.videos ?? []).map((x) =>
+                            x.id === vid.id ? { ...x, caption: e.target.value } : x
+                          ),
+                        })
+                      }
+                      className="w-full mt-1.5 px-1 text-center font-hand text-base text-[var(--bujo-ink)] bg-transparent focus:outline-none"
+                    />
+
+                    {/* Selected Video Controls */}
+                    {isSelected && (
+                      <>
+                        <button
+                          type="button"
+                          aria-label="Eliminar video"
+                          title="Eliminar video (Suprimir)"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            deleteVideo(vid);
+                          }}
+                          className="absolute -top-3 -right-3 z-[70] w-6 h-6 rounded-full bg-[#e05272] hover:bg-[#c83f5e] text-white shadow-md ring-2 ring-white flex items-center justify-center cursor-pointer transition"
+                        >
+                          <X className="w-3.5 h-3.5 stroke-[2.5]" />
+                        </button>
+
+                        <div
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => e.stopPropagation()}
+                          className="absolute -top-11 left-1/2 -translate-x-1/2 z-[60] flex items-center gap-1 rounded-xl bg-[var(--bujo-surface-strong)] border border-[var(--bujo-border)] shadow-md px-1.5 py-0.5 text-[var(--bujo-ink)]"
+                        >
+                          <button
+                            type="button"
+                            aria-label="Reducir video"
+                            onClick={() =>
+                              onUpdateNote(activeNote.id, {
+                                videos: (activeNote.videos ?? []).map((x) =>
+                                  x.id === vid.id ? { ...x, width: clampVideoWidth(x.width - 40) } : x
+                                ),
+                              })
+                            }
+                            className="w-6 h-6 flex items-center justify-center hover:bg-[var(--bujo-surface-alt)] rounded cursor-pointer"
+                          >
+                            <ZoomOut className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Agrandar video"
+                            onClick={() =>
+                              onUpdateNote(activeNote.id, {
+                                videos: (activeNote.videos ?? []).map((x) =>
+                                  x.id === vid.id ? { ...x, width: clampVideoWidth(x.width + 40) } : x
+                                ),
+                              })
+                            }
+                            className="w-6 h-6 flex items-center justify-center hover:bg-[var(--bujo-surface-alt)] rounded cursor-pointer"
+                          >
+                            <ZoomIn className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Rotar video"
+                            onClick={() =>
+                              onUpdateNote(activeNote.id, {
+                                videos: (activeNote.videos ?? []).map((x) =>
+                                  x.id === vid.id ? { ...x, rotation: ((x.rotation + 6 + 18) % 36) - 18 } : x
+                                ),
+                              })
+                            }
+                            className="w-6 h-6 flex items-center justify-center hover:bg-[var(--bujo-surface-alt)] rounded cursor-pointer"
+                          >
+                            <RotateCw className="w-3.5 h-3.5" />
+                          </button>
+                          <span className="w-px h-4 bg-[var(--bujo-border)] mx-0.5" aria-hidden="true" />
+                          <button
+                            type="button"
+                            aria-label={isBehind ? 'Traer video al frente' : 'Enviar video detrás del texto'}
+                            aria-pressed={isBehind}
+                            onClick={() =>
+                              onUpdateNote(activeNote.id, {
+                                videos: (activeNote.videos ?? []).map((x) =>
+                                  x.id === vid.id ? { ...x, behindText: !x.behindText } : x
+                                ),
+                              })
+                            }
+                            className={`h-6 px-1.5 inline-flex items-center gap-1 rounded text-[10px] font-bold whitespace-nowrap cursor-pointer transition ${
+                              isBehind
+                                ? 'bg-[var(--bujo-accent)] text-[#2a1b22]'
+                                : 'hover:bg-[var(--bujo-surface-alt)] text-[var(--bujo-ink)]'
+                            }`}
+                          >
+                            {isBehind ? <BringToFront className="w-3.5 h-3.5" /> : <SendToBack className="w-3.5 h-3.5" />}
+                            <span>{isBehind ? 'Al frente' : 'Atrás'}</span>
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* Draggable, Resizable, Rotatable Stickers (including animated GIFs) */}
               {activeNote.stickers.length > 0 && (
                 <div className="flex flex-wrap items-center gap-2 pt-1 sm:contents">
                   {activeNote.stickers.map((st) => {
                     const isSelected = selectedStickerId === st.id;
                     const invScale = 1 / Math.max(0.5, st.scale);
                     const isBehind = Boolean(st.behindText);
+                    const resolvedSrc = st.stickerAssetId ? customStickerUrls[st.stickerAssetId] : st.src;
+                    const isGif = Boolean(st.isGif || (st.stickerAssetId && customStickerGifs[st.stickerAssetId]));
                     return (
                       <div
                         key={st.id}
                         data-testid="placed-sticker"
                         data-selected={isSelected ? 'true' : 'false'}
                         data-layer={isBehind ? 'behind' : 'front'}
+                        data-gif={isGif ? 'true' : 'false'}
                         style={{
                           left: st.x,
                           top: st.y,
@@ -1801,6 +2287,7 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
                         onClick={(e) => {
                           e.stopPropagation();
                           setSelectedStickerId(st.id);
+                          setSelectedVideoId(null);
                         }}
                         className={`relative sm:absolute sm:pointer-events-auto cursor-grab active:cursor-grabbing select-none touch-none ${
                           isSelected
@@ -1810,7 +2297,7 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
                               : 'z-30'
                         }`}
                       >
-                        <StickerVisual kind={st.kind} label={st.label} src={st.src} bg={st.bg} />
+                        <StickerVisual kind={st.kind} label={st.label} src={resolvedSrc} bg={st.bg} />
 
                         {isSelected && (
                           <>
@@ -1925,8 +2412,8 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
               )}
             </div>
 
-            {/* Quick re-select chips for stickers placed behind the text layer */}
-            {activeNote.stickers.some((s) => s.behindText) && (
+            {/* Quick re-select chips for stickers/videos placed behind the text layer */}
+            {(activeNote.stickers.some((s) => s.behindText) || (activeNote.videos ?? []).some((v) => v.behindText)) && (
               <div
                 onClick={(e) => e.stopPropagation()}
                 className="relative z-30 mt-3 inline-flex flex-wrap items-center gap-1.5 rounded-xl bg-[var(--bujo-surface)]/88 border border-[var(--bujo-border)] px-2.5 py-1.5 text-[10px] text-[var(--bujo-ink-muted)] shadow-sm"
@@ -1939,7 +2426,10 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
                     <button
                       key={s.id}
                       type="button"
-                      onClick={() => setSelectedStickerId(s.id)}
+                      onClick={() => {
+                        setSelectedStickerId(s.id);
+                        setSelectedVideoId(null);
+                      }}
                       className={`rounded-lg px-2 py-0.5 font-semibold cursor-pointer transition ${
                         selectedStickerId === s.id
                           ? 'bg-[var(--bujo-accent)] text-[#2a1b22]'
@@ -1947,6 +2437,25 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
                       }`}
                     >
                       {s.kind === 'emoji' ? s.label : s.label.slice(0, 14) || 'Sticker'}
+                    </button>
+                  ))}
+                {(activeNote.videos ?? [])
+                  .filter((v) => v.behindText)
+                  .map((v) => (
+                    <button
+                      key={v.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedVideoId(v.id);
+                        setSelectedStickerId(null);
+                      }}
+                      className={`rounded-lg px-2 py-0.5 font-semibold cursor-pointer transition ${
+                        selectedVideoId === v.id
+                          ? 'bg-[var(--bujo-accent)] text-[#2a1b22]'
+                          : 'bg-[var(--bujo-surface-alt)] text-[var(--bujo-ink)] hover:bg-[var(--bujo-accent-soft)]'
+                      }`}
+                    >
+                      🎬 {(v.caption || v.title || 'Video').slice(0, 12)}
                     </button>
                   ))}
               </div>
@@ -2082,6 +2591,19 @@ export const JournalEditorView: React.FC<JournalEditorViewProps> = ({
             <ImageIcon className="w-4 h-4 text-[var(--bujo-accent-strong)]" />
             <span className="text-[10px] font-semibold">Imagen</span>
             <input type="file" accept="image/*" onChange={handleQuickImageUpload} className="hidden" />
+          </label>
+          <label
+            title="Insertar video (.mp4, .webm, .mov)"
+            className="flex flex-col items-center gap-0.5 px-1.5 sm:px-2.5 py-1 rounded-xl hover:bg-[var(--bujo-surface-alt)] text-[var(--bujo-ink)] cursor-pointer shrink-0 min-w-[42px] sm:min-w-[54px]"
+          >
+            <Film className="w-4 h-4 text-[#8c6ec9]" />
+            <span className="text-[10px] font-semibold">Video</span>
+            <input
+              type="file"
+              accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,video/*"
+              onChange={handleVideoUpload}
+              className="hidden"
+            />
           </label>
           <button
             type="button"
